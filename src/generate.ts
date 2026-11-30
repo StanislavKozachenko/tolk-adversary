@@ -57,12 +57,12 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
   // only with a message that parses from the header alone).
   const headerMsg = internal.find((m) => m.headerOnlyParses && m.header !== null && m.opcode !== null);
   if (ctx.signed && headerMsg?.header) {
-    out.push(...headerFamily(contract, headerMsg.opcode ?? 0, headerMsg.header));
+    out.push(...headerFamily(contract, storeOpcode(headerMsg), headerMsg.header));
   }
 
   // M2: cross-channel — an external-only opcode must be rejected on the internal entry.
-  const ext = external.find((m) => m.opcode !== null);
-  if (ext?.opcode != null && internal.length > 0) {
+  const ext = external.find((m) => m.opcode !== null && !internal.some((i) => sameOpcode(i, m)));
+  if (ext !== undefined && internal.length > 0) {
     out.push(crossChannelTest(contract, ext, ctx));
   }
 
@@ -159,9 +159,10 @@ function placeholder(ty: string): string | null {
 }
 
 function unknownOpcodeTest(c: Contract, internal: Message[], ctx: Ctx): string {
-  const used = new Set(internal.map((m) => m.opcode).filter((o): o is number => o !== null));
-  const candidates = [0xffffffff, 0xdeadbeef, 0xbaddc0de, 0xffff0000];
-  const opcode = candidates.find((o) => !used.has(o)) ?? 0xffffffff;
+  const opcode = unknownOpcode(internal);
+  if (opcode === null) {
+    return '// Skipped "rejects an unknown opcode": the message prefixes cover every opcode, so none is unknown.';
+  }
   const assertion = rejectAssertion(invalidMessageCode(c));
   return testBody(
     "rejects an unknown opcode",
@@ -171,11 +172,44 @@ function unknownOpcodeTest(c: Contract, internal: Message[], ctx: Ctx): string {
   );
 }
 
+/**
+ * A 32-bit value no message's prefix matches, or null when the prefixes cover
+ * every value (e.g. 1-bit `0` and `1`). Prefixes may be shorter than 32 bits, so
+ * a value is only unknown if no message's opcode is a prefix of it.
+ */
+function unknownOpcode(messages: Message[]): number | null {
+  const free = (o: number): boolean => !messages.some((m) => opcodesOverlap(m.opcode, opcodeLen(m), o, 32));
+  const candidates = [0xffffffff, 0xdeadbeef, 0xbaddc0de, 0xffff0000];
+  // Fall back to every leading byte, which separates prefixes of up to 8 bits.
+  for (let b = 0; b < 256; b++) candidates.push(b * 2 ** 24 + 0xadbeef);
+  return candidates.find(free) ?? null;
+}
+
+/** The opcode's length in bits; an opcode with no recorded length is a standard 32-bit one. */
+function opcodeLen(m: Message): number {
+  return m.opcodeLen > 0 ? m.opcodeLen : 32;
+}
+
+/** `storeUint(<opcode>, <its own length>)` for a message that has an opcode. */
+function storeOpcode(m: Message): string {
+  return `storeUint(0x${(m.opcode ?? 0).toString(16)}, ${opcodeLen(m)})`;
+}
+
+/** Would a body starting with one opcode be read as the other (one is a prefix of the other)? */
+function opcodesOverlap(a: number | null, aLen: number, b: number | null, bLen: number): boolean {
+  if (a === null || b === null) return false;
+  const len = Math.min(aLen, bLen);
+  return Math.floor(a / 2 ** (aLen - len)) === Math.floor(b / 2 ** (bLen - len));
+}
+
+function sameOpcode(a: Message, b: Message): boolean {
+  return opcodesOverlap(a.opcode, opcodeLen(a), b.opcode, opcodeLen(b));
+}
+
 function truncatedBodyTest(m: Message, ctx: Ctx): string {
-  const op = (m.opcode ?? 0).toString(16);
   return testBody(
     `rejects a truncated ${m.name} body`,
-    `beginCell().storeUint(0x${op}, 32).endCell()`,
+    `beginCell().${storeOpcode(m)}.endCell()`,
     "expect(res).toHaveTx({ success: false }); // cell underflow (exit 9)",
     ctx,
     `// opcode only; the ${m.fields.length} field(s) after it are missing`,
@@ -212,7 +246,7 @@ function testBody(
 }
 
 /** Header-validation tests: wrong seqno (replay), expired, wrong subwallet id. */
-function headerFamily(c: Contract, opcode: number, header: HeaderField[]): string[] {
+function headerFamily(c: Contract, opcode: string, header: HeaderField[]): string[] {
   const tests: string[] = [];
   const has = (r: HeaderRole): boolean => header.some((h) => h.role === r);
 
@@ -240,7 +274,7 @@ function headerFamily(c: Contract, opcode: number, header: HeaderField[]): strin
 /** One header test: a signed request whose header has one field set to a bad value. */
 function headerTest(
   title: string,
-  opcode: number,
+  opcode: string,
   header: HeaderField[],
   role: HeaderRole,
   failValue: string,
@@ -258,14 +292,14 @@ function headerTest(
   ].join("\n");
 }
 
-/** `beginCell().storeUint(opcode).storeUint(each header field)...endCell()`. */
+/** `beginCell().storeUint(opcode).storeUint(each header field)...endCell()`; `opcode` is its `storeUint(...)` call. */
 function headerRequestExpr(
-  opcode: number,
+  opcode: string,
   header: HeaderField[],
   targetRole: HeaderRole,
   failValue: string,
 ): string {
-  const lines = ["beginCell()", `        .storeUint(0x${opcode.toString(16)}, 32)`];
+  const lines = ["beginCell()", `        .${opcode}`];
   for (const h of header) {
     const value = h.role === targetRole ? failValue : defaultHeaderValue(h.role);
     lines.push(`        .storeUint(${value}, ${h.bits}) // ${h.name}`);
@@ -288,7 +322,7 @@ function errorByName(c: Contract, re: RegExp): number | null {
 function crossChannelTest(c: Contract, ext: Message, ctx: Ctx): string {
   return testBody(
     `rejects an external-only opcode on the internal entry (${ext.name})`,
-    `beginCell().storeUint(0x${(ext.opcode ?? 0).toString(16)}, 32).endCell()`,
+    `beginCell().${storeOpcode(ext)}.endCell()`,
     rejectAssertion(invalidMessageCode(c)),
     ctx,
   );
