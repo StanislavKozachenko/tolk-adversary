@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { generateAdversarialTests, type GenerateOptions } from "../src/generate";
-import { resolveContract, type Contract } from "../src/model";
+import { resolveContract, type Contract, type Message } from "../src/model";
 
 function gen(name: string, opts?: Partial<GenerateOptions>): string {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -91,5 +91,107 @@ describe("generate", () => {
     });
     expect(src).toContain("TODO: deploy Widget with valid initial storage");
     expect(src).not.toContain(".fromStorage(WidgetStorage {");
+  });
+
+  describe("opcode prefixes shorter than 32 bits", () => {
+    const opts: GenerateOptions = {
+      wrapperModule: "../wrappers/Short.gen",
+      storageModule: "../contracts/storage",
+    };
+
+    function message(over: Partial<Message> & Pick<Message, "name" | "opcode" | "opcodeLen">): Message {
+      return {
+        channel: "internal",
+        fields: [{ name: "value", ty: "uint32" }],
+        hasReplayHeader: false,
+        header: null,
+        headerOnlyParses: false,
+        ...over,
+      };
+    }
+
+    function contract(messages: Message[], over?: Partial<Contract>): Contract {
+      return {
+        name: "Short",
+        schema: "1.0",
+        messages,
+        getters: [],
+        errors: [["<plain_int:65535>", 0xffff]],
+        storage: { structName: "Storage", fields: [{ name: "id", ty: "uint32" }] },
+        signature: { wrapped: false, publicKeyField: null },
+        ...over,
+      };
+    }
+
+    it("stores a truncated body's opcode at its own length", () => {
+      const src = generateAdversarialTests(contract([message({ name: "Ping", opcode: 0xff, opcodeLen: 8 })]), opts);
+      expect(src).toContain("rejects a truncated Ping body");
+      expect(src).toContain("beginCell().storeUint(0xff, 8).endCell()");
+      expect(src).not.toContain("storeUint(0xff, 32)");
+    });
+
+    it("picks an unknown opcode that no shorter prefix matches", () => {
+      // 0xffffffff starts with the 8-bit 0xff and 0xdeadbeef with the 4-bit 0xd: both are known messages.
+      const src = generateAdversarialTests(
+        contract([
+          message({ name: "Ping", opcode: 0xff, opcodeLen: 8 }),
+          message({ name: "Pong", opcode: 0xd, opcodeLen: 4 }),
+        ]),
+        opts,
+      );
+      expect(src).toContain("adversarial: rejects an unknown opcode");
+      expect(src).toContain("beginCell().storeUint(0xbaddc0de, 32).endCell()");
+    });
+
+    it("skips the unknown-opcode test when the prefixes cover every opcode", () => {
+      const src = generateAdversarialTests(
+        contract([
+          message({ name: "Off", opcode: 0, opcodeLen: 1 }),
+          message({ name: "On", opcode: 1, opcodeLen: 1 }),
+        ]),
+        opts,
+      );
+      expect(src).toContain('// Skipped "rejects an unknown opcode"');
+      expect(src).not.toContain("adversarial: rejects an unknown opcode");
+      expect(src).toContain("beginCell().storeUint(0x1, 1).endCell()");
+    });
+
+    it("uses the opcode's length in replay-header requests", () => {
+      const src = generateAdversarialTests(
+        contract(
+          [
+            message({
+              name: "Send",
+              opcode: 0xa,
+              opcodeLen: 4,
+              hasReplayHeader: true,
+              header: [{ name: "seqno", bits: 32, role: "seqno" }],
+              headerOnlyParses: true,
+            }),
+          ],
+          {
+            errors: [["Errors.InvalidSeqno", 133]],
+            storage: { structName: "Storage", fields: [{ name: "publicKey", ty: "uint256" }] },
+            signature: { wrapped: true, publicKeyField: "publicKey" },
+          },
+        ),
+        opts,
+      );
+      expect(src).toContain("rejects a wrong seqno (replay protection)");
+      expect(src).toContain(".storeUint(0xa, 4)\n        .storeUint(1, 32) // seqno");
+    });
+
+    it("only sends an external opcode cross-channel when no internal message matches it", () => {
+      const internal = message({ name: "Ping", opcode: 0xff, opcodeLen: 8 });
+      const shared = message({ name: "PingE", opcode: 0xff, opcodeLen: 8, channel: "external" });
+      const externalOnly = message({ name: "Tick", opcode: 0x1, opcodeLen: 8, channel: "external" });
+
+      const src = generateAdversarialTests(contract([internal, shared, externalOnly]), opts);
+      expect(src).toContain("rejects an external-only opcode on the internal entry (Tick)");
+      expect(src).toContain("beginCell().storeUint(0x1, 8).endCell()");
+
+      const none = generateAdversarialTests(contract([internal, shared]), opts);
+      expect(none).not.toContain("external-only opcode");
+    });
   });
 });
