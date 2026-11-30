@@ -13,11 +13,13 @@ the contract are emitted as `// TODO`.
 
 TypeScript (ESM), one binary. Source lives in `src/`:
 
-| File           | Role                                                        |
-| -------------- | ---------------------------------------------------------- |
-| `src/abi.ts`   | Load and lightly type the Acton ABI JSON                   |
-| `src/model.ts` | Resolve the ABI type table into a normalized contract model |
-| `src/cli.ts`   | CLI entry (`node:util` `parseArgs`)                         |
+| File              | Role                                                        |
+| ----------------- | ----------------------------------------------------------- |
+| `src/abi.ts`      | Load and lightly type the Acton ABI JSON                    |
+| `src/model.ts`    | Resolve the ABI type table into a normalized contract model |
+| `src/generate.ts` | Emit the `*.adversarial.test.tolk` skeleton from the model  |
+| `src/main.ts`     | CLI commands (`node:util` `parseArgs`)                      |
+| `src/cli.ts`      | Binary entry: runs `main.ts` and exits with its status      |
 
 Tests live in `test/`, run by vitest. `fixtures/` holds real ABI JSONs used by
 the tests and as examples.
