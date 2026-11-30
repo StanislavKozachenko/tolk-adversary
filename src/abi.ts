@@ -43,12 +43,31 @@ export interface Abi {
   storageTyIdx: number | undefined;
 }
 
+/** A problem with the ABI file itself (as opposed to a bug), reported to the user as-is. */
+export class AbiError extends Error {
+  override name = "AbiError";
+}
+
 export function loadAbi(path: string): Abi {
-  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (typeof raw !== "object" || raw === null) {
-    throw new Error(`ABI ${path} is not a JSON object`);
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    throw new AbiError(`cannot read ABI ${path}: ${reason(e)}`);
   }
-  const o = raw as JsonObject;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new AbiError(`ABI ${path} is not valid JSON: ${reason(e)}`);
+  }
+  const o = getObject(raw);
+  // Every Acton ABI carries the type table; without it this is some other JSON.
+  if (o === undefined || !Array.isArray(o["unique_types"])) {
+    throw new AbiError(
+      `${path} is not an Acton contract ABI (no \`unique_types\` table); generate one with \`acton build --output-abi <dir>\``,
+    );
+  }
 
   return {
     contractName: asString(o["contract_name"]) ?? "<unnamed>",
@@ -66,6 +85,10 @@ export function loadAbi(path: string): Abi {
 
 export function displayErrorName(e: ThrownError): string {
   return e.name ?? `<${e.kind ?? "anon"}:${e.err_code}>`;
+}
+
+function reason(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 // --- small typed accessors over untyped JSON --------------------------------

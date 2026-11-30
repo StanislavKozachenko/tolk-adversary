@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { loadAbi } from "./abi";
+import { AbiError, loadAbi } from "./abi";
 import { generateAdversarialTests } from "./generate";
 import { formatSummary, resolveContract } from "./model";
 
@@ -32,6 +32,23 @@ Options:
 
 /** Run the CLI with `argv` (without `node` and the script path); returns the exit code. */
 export function main(argv: string[]): number {
+  try {
+    return run(argv);
+  } catch (e) {
+    // Bad input is reported in one line; anything else is a bug and keeps its stack.
+    if (!(e instanceof AbiError) && !isUsageError(e)) throw e;
+    console.error(`error: ${e.message}`);
+    return 1;
+  }
+}
+
+/** `parseArgs` rejects unknown options and missing option values with these codes. */
+function isUsageError(e: unknown): e is Error {
+  const code = e instanceof Error ? (e as NodeJS.ErrnoException).code : undefined;
+  return code !== undefined && code.startsWith("ERR_PARSE_ARGS_");
+}
+
+function run(argv: string[]): number {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -108,8 +125,13 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
   if (values.out === undefined) {
     process.stdout.write(src);
   } else {
-    mkdirSync(dirname(values.out), { recursive: true });
-    writeFileSync(values.out, src);
+    try {
+      mkdirSync(dirname(values.out), { recursive: true });
+      writeFileSync(values.out, src);
+    } catch (e) {
+      console.error(`error: cannot write ${values.out}: ${e instanceof Error ? e.message : String(e)}`);
+      return 1;
+    }
     console.log(`wrote ${values.out}`);
   }
   return 0;
