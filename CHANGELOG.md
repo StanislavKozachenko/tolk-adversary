@@ -36,6 +36,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.2] - 2026-11-30
+
+### Fixed
+
+- honour opcode prefix lengths other than 32 bits (#29)
+- report bad input as one-line errors instead of stack traces (#27)
+- print the package version for --version (#25)
+
+---
+
 ## [0.1.1] - 2026-11-25
 
 ### Changed
