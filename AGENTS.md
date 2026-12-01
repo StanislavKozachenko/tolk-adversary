@@ -22,7 +22,8 @@ TypeScript (ESM), one binary. Source lives in `src/`:
 | `src/cli.ts`      | Binary entry: runs `main.ts` and exits with its status      |
 
 Tests live in `test/`, run by vitest. `fixtures/` holds real ABI JSONs used by
-the tests and as examples.
+the tests and as examples. `e2e/` holds small Acton projects; CI generates
+adversarial tests for each and runs them under `acton test`.
 
 ## Commands
 

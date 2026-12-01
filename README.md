@@ -86,9 +86,11 @@ standard Jetton, the counter template, and the Telegram wallet (`WalletTg`).
 ## Development
 
 `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`. CI also runs an
-e2e job that generates tests for a vendored Acton project (`e2e/counter`) and
-runs them under `acton test`. See [CONTRIBUTING.md](CONTRIBUTING.md) and
-[AGENTS.md](AGENTS.md).
+e2e job that generates tests for the vendored Acton projects under `e2e/` and
+runs them under `acton test`: `e2e/counter` (32-bit opcodes, an owner address in
+storage) and `e2e/dial` (8-bit opcodes, a nested struct and an enum in storage).
+Changes that touch only docs skip the test and e2e jobs. See
+[CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
 ## License
 
