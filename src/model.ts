@@ -27,7 +27,21 @@ export type Channel = "internal" | "external";
 export interface Field {
   name: string;
   ty: string;
+  /**
+   * The field's resolved structure, for storage fields: what a value of it is
+   * made of, so the generator can build one. Absent on message fields.
+   */
+  shape?: Shape;
 }
+
+/** What a value of a type is made of, with aliases followed. */
+export type Shape =
+  /** A struct, as its fields in declaration order. */
+  | { kind: "struct"; fields: { name: string; shape: Shape }[] }
+  /** An enum and its first member (null when it declares none). */
+  | { kind: "enum"; name: string; member: string | null }
+  /** Anything else, as its type string. */
+  | { kind: "other"; ty: string };
 
 export type HeaderRole = "seqno" | "subwalletId" | "validUntil" | "other";
 
@@ -220,7 +234,32 @@ class Resolver {
   storageSchema(tyIdx: number | undefined): StorageSchema {
     if (tyIdx === undefined) return { structName: null, fields: [] };
     const ty = this.resolveAlias(tyIdx);
-    return { structName: this.structName(ty) ?? null, fields: this.fields(ty, this.monomorph(ty)) };
+    const fields = this.rawFields(ty, this.monomorph(ty)).map(
+      ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0) }),
+    );
+    return { structName: this.structName(ty) ?? null, fields };
+  }
+
+  /** The structure of a type: nested structs are expanded, aliases followed. */
+  private shape(tyIdx: number, depth: number): Shape {
+    const ty = this.resolveAlias(tyIdx);
+    const kind = this.kind(ty);
+    // Bounded, so a self-referencing type table cannot recurse forever.
+    if (kind === "StructRef" && depth < 6) {
+      const fields = this.rawFields(ty, this.monomorph(ty)).map(([name, fty]) => ({
+        name,
+        shape: this.shape(fty, depth + 1),
+      }));
+      return { kind: "struct", fields };
+    }
+    if (kind === "EnumRef") {
+      const name = getStr(this.ut(ty), "enum_name");
+      if (name !== undefined) {
+        const first = getObject(getArray(this.declByName.get(name), "members")?.[0]);
+        return { kind: "enum", name, member: getStr(first, "name") ?? null };
+      }
+    }
+    return { kind: "other", ty: this.typeStr(ty) };
   }
 
   /** Is this incoming body a signature wrapper (a `bits512` signature + the request)? */

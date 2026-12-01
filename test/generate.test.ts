@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { generateAdversarialTests, type GenerateOptions } from "../src/generate";
-import { resolveContract, type Contract, type Message } from "../src/model";
+import { resolveContract, type Contract, type Message, type Shape } from "../src/model";
 
 function gen(name: string, opts?: Partial<GenerateOptions>): string {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -91,6 +91,58 @@ describe("generate", () => {
     });
     expect(src).toContain("TODO: deploy Widget with valid initial storage");
     expect(src).not.toContain(".fromStorage(WidgetStorage {");
+  });
+
+  describe("storage shapes", () => {
+    function deploy(fields: Contract["storage"]["fields"]): string {
+      const contract: Contract = {
+        name: "Dial",
+        schema: "1.0",
+        messages: [],
+        getters: [],
+        errors: [],
+        storage: { structName: "Storage", fields },
+        signature: { wrapped: false, publicKeyField: null },
+      };
+      return generateAdversarialTests(contract, {
+        wrapperModule: "../wrappers/Dial.gen",
+        storageModule: "../contracts/types",
+      });
+    }
+    const uint32: Shape = { kind: "other", ty: "uint32" };
+
+    it("builds nested structs as object literals, enums as their first member and aliases as their target", () => {
+      const src = deploy([
+        { name: "id", ty: "uint32", shape: uint32 },
+        {
+          name: "limits",
+          ty: "Limits",
+          shape: {
+            kind: "struct",
+            fields: [
+              { name: "min", shape: uint32 },
+              { name: "window", shape: { kind: "struct", fields: [{ name: "owner", shape: { kind: "other", ty: "address?" } }] } },
+            ],
+          },
+        },
+        { name: "mode", ty: "Mode", shape: { kind: "enum", name: "Mode", member: "Idle" } },
+        { name: "updatedAt", ty: "Timestamp", shape: uint32 },
+        { name: "nothing", ty: "Nothing", shape: { kind: "struct", fields: [] } },
+      ]);
+      expect(src).toContain(
+        "Dial.fromStorage(Storage { id: 0, limits: { min: 0, window: { owner: null } }, mode: Mode.Idle, updatedAt: 0, nothing: {} });",
+      );
+      expect(src).not.toContain("TODO: deploy");
+    });
+
+    it.each<[string, Shape]>([
+      ["a nested field that can't be synthesized", { kind: "struct", fields: [{ name: "key", shape: { kind: "other", ty: "bits256" } }] }],
+      ["an enum without members", { kind: "enum", name: "Empty", member: null }],
+    ])("keeps the TODO deploy for %s", (_, shape) => {
+      const src = deploy([{ name: "field", ty: "Thing", shape }]);
+      expect(src).toContain("TODO: deploy Dial with valid initial storage");
+      expect(src).not.toContain(".fromStorage(");
+    });
   });
 
   describe("opcode prefixes shorter than 32 bits", () => {
