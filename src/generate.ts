@@ -19,7 +19,7 @@
  * stub for the maintainer to complete.
  */
 
-import type { Contract, Field, HeaderField, HeaderRole, Message } from "./model";
+import type { Contract, Field, HeaderField, HeaderRole, Message, Shape } from "./model";
 
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
@@ -139,11 +139,35 @@ function storageLiteral(
   if (fields.length === 0) return `${structName} {}`;
   const parts: string[] = [];
   for (const f of fields) {
-    const v = overrides[f.name] ?? placeholder(f.ty);
+    const v = overrides[f.name] ?? (f.shape ? shapePlaceholder(f.shape) : placeholder(f.ty));
     if (v === null) return null;
     parts.push(`${f.name}: ${v}`);
   }
   return `${structName} { ${parts.join(", ")} }`;
+}
+
+/**
+ * A compiling placeholder for a resolved storage field, or null if none fits:
+ * a nested struct becomes an object literal of its fields' placeholders (its
+ * type is inferred from the field, so the struct needs no import), an enum its
+ * first member.
+ */
+function shapePlaceholder(shape: Shape): string | null {
+  switch (shape.kind) {
+    case "struct": {
+      const parts: string[] = [];
+      for (const f of shape.fields) {
+        const v = shapePlaceholder(f.shape);
+        if (v === null) return null;
+        parts.push(`${f.name}: ${v}`);
+      }
+      return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
+    }
+    case "enum":
+      return shape.member === null ? null : `${shape.name}.${shape.member}`;
+    case "other":
+      return placeholder(shape.ty);
+  }
 }
 
 /** A compiling placeholder value for a field type, or null if none fits. */
@@ -154,7 +178,7 @@ function placeholder(ty: string): string | null {
   if (ty === "address") return "address.fromWorkchainAndHash(0, 0)";
   if (ty === "cell") return "beginCell().endCell()";
   if (ty.startsWith("map<")) return "[]";
-  // Cell<T>, bitsN, nested structs, enums: cannot synthesize generically yet.
+  // Cell<T>, bitsN, arrays: cannot synthesize generically yet.
   return null;
 }
 

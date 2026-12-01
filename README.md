@@ -17,8 +17,8 @@ own error codes and ready to run under `acton test`.
 
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
 coverage checklist from the ABI. In the two cases it can't resolve from the ABI
-alone — a deploy it can't synthesize (non-scalar storage fields) or an exit code
-it can't pin down (no recognizable error) — it leaves a `// TODO`.
+alone — a deploy it can't synthesize (`Cell<T>` or `bitsN` storage fields) or an
+exit code it can't pin down (no recognizable error) — it leaves a `// TODO`.
 
 ## Why
 
@@ -57,8 +57,10 @@ From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 
 Each test deploys the contract through a best-effort `deployTarget()` synthesized
 from the storage schema (placeholder values; a generated keypair's public key for
-signature contracts). When a storage field can't be synthesized, `deployTarget()`
-degrades to a `// TODO` stub.
+signature contracts). Nested structs are filled in field by field, enums with
+their first member, and aliases with a placeholder of the type behind them. When
+a storage field can't be synthesized, `deployTarget()` degrades to a `// TODO`
+stub.
 
 **Signature-aware.** When the incoming body is a `bits512` signature plus the
 request (with a public key in storage), each crafted request is signed with the
@@ -76,8 +78,10 @@ standard Jetton, the counter template, and the Telegram wallet (`WalletTg`).
   once, which is contract-specific.
 - Sends use the internal entry (`sendAny`); external-channel delivery is future
   work. Cross-channel coverage already exercises the channel separation.
-- Storage shapes with nested structs, `Cell<T>` or `bitsN` fields fall back to a
-  `// TODO` deploy.
+- Storage with `Cell<T>`, `bitsN` or array fields falls back to a `// TODO`
+  deploy.
+- An enum in storage is written as `Enum.Member`, so the enum has to be visible
+  through the storage or wrapper import.
 
 ## Development
 

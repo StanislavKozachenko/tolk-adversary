@@ -2,9 +2,22 @@ enum Errors {
     InvalidMessage = 0xFFFF
 }
 
+enum Mode {
+    Idle = 0
+    Active = 1
+}
+
+struct Limits {
+    min: uint32
+    max: uint32
+}
+
+// A nested struct and an enum, which the synthesized deploy has to fill in.
 struct Storage {
     id: uint32
     value: uint32
+    mode: Mode
+    limits: Limits
 }
 
 fun Storage.load(): Storage {
