@@ -9,9 +9,44 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request supersedes the run in progress; runs on main
+# always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Docs are Markdown, the licence and the images and templates under
+      # .github/. Anything else, or a range that can't be diffed (new branch),
+      # counts as code and runs every job.
+      - name: Check for changes outside docs
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          docs='\.md$|^LICENSE$|^\.github/(ISSUE_TEMPLATE/|CODEOWNERS$|.*\.(gif|png)$)'
+          code=true
+          if files=$(git diff --name-only "$BASE" HEAD 2>/dev/null) && [ -n "$files" ]; then
+            echo "$files"
+            if ! grep -qvE "$docs" <<<"$files"; then code=false; fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: Node ${{ matrix.node }} on ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -35,6 +70,8 @@ jobs:
 
   e2e:
     name: e2e (acton)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -85,10 +122,12 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [test, e2e]
+    needs: [changes, test, e2e]
     runs-on: ubuntu-latest
     steps:
+      # test and e2e are skipped for docs-only changes, which is fine; a failed
+      # or cancelled job is not.
       - name: Fail if any required job failed
-        if: needs.test.result != 'success' || needs.e2e.result != 'success'
+        if: needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
-      - run: echo "all required jobs passed"
+      - run: echo "all required jobs passed or were skipped for a docs-only change"
