@@ -24,7 +24,7 @@
   },
   "type": "module",
   "bin": {
-    "tolk-adversary": "./dist/cli.js"
+    "tolk-adversary": "dist/cli.js"
   },
   "files": [
     "dist"
