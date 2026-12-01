@@ -1,0 +1,6 @@
+# Generated release notes (`gh release create --generate-notes`): leave out
+# dependency updates, which change nothing for users of the package.
+changelog:
+  exclude:
+    labels:
+      - dependencies
