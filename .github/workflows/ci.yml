@@ -58,12 +58,24 @@ jobs:
           tar -xzf acton-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/acton"
           echo "$HOME/acton" >> "$GITHUB_PATH"
 
+      # counter: 32-bit opcodes; dial: 8-bit opcodes
       - name: Generate adversarial tests and run them under acton
-        working-directory: e2e/counter
         run: |
-          acton build --output-abi build/abi --color never
-          node ../../dist/cli.js generate build/abi/Counter.json --project . --out tests/adversarial.test.tolk
-          acton test tests/adversarial.test.tolk --color never
+          for project in counter:Counter dial:Dial; do
+            cd "$GITHUB_WORKSPACE/e2e/${project%%:*}"
+            acton build --output-abi build/abi --color never
+            node ../../dist/cli.js generate "build/abi/${project##*:}.json" --project . --out tests/adversarial.test.tolk
+            acton test tests/adversarial.test.tolk --color never
+          done
+
+      # The dial project is only worth running if its opcodes went out at 8 bits
+      # and the unknown opcode avoided both of its messages.
+      - name: Check the short-opcode requests
+        working-directory: e2e/dial
+        run: |
+          grep -F 'storeUint(0xff, 8)' tests/adversarial.test.tolk
+          grep -F 'storeUint(0xde, 8)' tests/adversarial.test.tolk
+          grep -F 'storeUint(0xbaddc0de, 32)' tests/adversarial.test.tolk
 
   ci-ok:
     name: CI ok
