@@ -10,6 +10,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- synthesize the deploy for nested struct, enum and aliased storage fields (#36)
+
+### Changed
+
+- describe the e2e projects and docs-only ci runs (#40)
+- skip test and e2e for docs-only changes and cancel superseded pr runs (#38)
+
+---
+
 ## [0.1.2] - 2026-11-30
 
 ### Fixed
