@@ -79,7 +79,8 @@ jobs:
 
       - name: Check the synthesized dial deploy
         working-directory: e2e/dial
-        run: grep -F 'Storage { id: 0, value: 0, mode: Mode.Idle, limits: { min: 0, max: 0 } }' tests/adversarial.test.tolk
+        run: |
+          grep -F 'Storage { id: 0, value: 0, mode: Mode.Idle, limits: { min: 0, max: 0 } }' tests/adversarial.test.tolk
 
   ci-ok:
     name: CI ok
