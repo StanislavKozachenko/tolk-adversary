@@ -154,6 +154,7 @@ jobs:
           path: corpus
           persist-credentials: false
 
+      # Compares the per-contract results with e2e/corpus.expected
       - name: Generate and run the adversarial tests for every contract
         run: bash e2e/corpus.sh corpus corpus-report
 
@@ -167,7 +168,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [changes, test, e2e]
+    needs: [changes, test, e2e, corpus]
     runs-on: ubuntu-latest
     steps:
       # test and e2e are skipped for docs-only changes, which is fine; a failed

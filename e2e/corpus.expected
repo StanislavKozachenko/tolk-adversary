@@ -1,0 +1,16 @@
+Config ok 0/5
+Counter ok 2/2
+DnsCollection ok 2/3
+DnsItem ok 0/7
+Elector ok 8/9
+HighloadWalletV3 ok 0/2
+JettonMinter ok 9/9
+JettonWallet ok 4/4
+Multisig ok 3/5
+NftCollection ok 0/5
+NftItem ok 0/3
+NotcoinMinter ok 0/9
+NotcoinWallet ok 4/4
+Order ok 0/4
+RootDns ok 0/1
+WalletV5 ok 0/4
