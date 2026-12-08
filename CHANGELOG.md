@@ -10,6 +10,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- synthesize cell, bits and string storage fields and import the types they name (#52)
+
+### Fixed
+
+- skip truncation tests that cannot fail and name every abi type kind (#50)
+- deploy through the wrapper acton actually generates (#48)
+- quote names from the abi and reject ones no identifier can hold (#44)
+- survive type cycles, bad numbers and repeated messages in the abi (#42)
+
+### Changed
+
+- show a real example, the corpus results and what a failing test means (#54)
+
+---
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
