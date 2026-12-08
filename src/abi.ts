@@ -39,7 +39,11 @@ export interface Abi {
   incomingExternal: BodyRef[];
   getMethods: GetMethod[];
   thrownErrors: ThrownError[];
-  /** `ty_idx` of the runtime storage struct, if the ABI declares one. */
+  /**
+   * `ty_idx` of the storage a contract is deployed with, if the ABI declares a
+   * storage: the `storageAtDeployment` type when there is one, the runtime
+   * storage otherwise. This is the type the Acton wrapper's `fromStorage` takes.
+   */
   storageTyIdx: number | undefined;
 }
 
@@ -80,7 +84,9 @@ export function loadAbi(path: string): Abi {
     incomingExternal: asBodyRefs(o["incoming_external"]),
     getMethods: asGetMethods(o["get_methods"]),
     thrownErrors: asThrownErrors(o["thrown_errors"]),
-    storageTyIdx: getNum(getObject(o["storage"]), "storage_ty_idx"),
+    storageTyIdx:
+      getNum(getObject(o["storage"]), "storage_at_deployment_ty_idx") ??
+      getNum(getObject(o["storage"]), "storage_ty_idx"),
   };
 }
 

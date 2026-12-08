@@ -25,8 +25,16 @@ import type { Contract, Field, HeaderField, HeaderRole, Message, Shape } from ".
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
   wrapperModule: string;
-  /** Import specifier for the storage struct's source, e.g. `../contracts/storage`. */
-  storageModule: string;
+  /**
+   * Import specifier for the storage struct's source, e.g. `../contracts/storage`.
+   * Not needed for a contract without storage.
+   */
+  storageModule?: string | undefined;
+  /**
+   * Name of the wrapper type. Acton names it after the contract ID in
+   * `Acton.toml`, which can differ from the contract's own name (the default).
+   */
+  wrapperName?: string | undefined;
 }
 
 /** Words the Tolk lexer reserves; a struct, field or enum of that name is written in backticks. */
@@ -80,7 +88,7 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
 
   out.push(header(contract));
   out.push(imports(opts, ctx));
-  out.push(deployTarget(contract, ctx));
+  out.push(deployTarget(contract, ctx, ident(opts.wrapperName ?? contract.name)));
   out.push(unknownOpcodeTest(contract, internal, ctx));
   for (const m of internal) {
     if (m.fields.length > 0 && m.opcode !== null) out.push(truncatedBodyTest(m, ctx));
@@ -116,22 +124,24 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
     'import "@acton/testing/expect"',
   ];
   if (ctx.signed) lines.push('import "@acton/crypto"');
-  lines.push(importLine(opts.wrapperModule), importLine(opts.storageModule));
+  lines.push(importLine(opts.wrapperModule));
+  if (opts.storageModule !== undefined) lines.push(importLine(opts.storageModule));
   return lines.join("\n");
 }
 
-function deployTarget(c: Contract, ctx: Ctx): string {
+/** `name` is the wrapper type, already written as an identifier. */
+function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   const { structName, fields } = c.storage;
-  const name = ident(c.name);
   const overrides = ctx.signed && ctx.publicKeyField ? { [ctx.publicKeyField]: "kp.publicKey" } : {};
-  const literal = storageLiteral(structName, fields, overrides);
+  // Without storage the wrapper's `fromStorage` takes no storage argument.
+  const literal = c.storage.absent ? "" : storageLiteral(structName, fields, overrides);
 
-  if (literal === null || structName === null) {
+  if (literal === null) {
     return [
       `// TODO: deploy ${c.name} with valid initial storage (could not synthesize it from the ABI).`,
       `fun deployTarget(): (${name}, address) {`,
       `    val deployer = testing.treasury("deployer");`,
-      `    assert(false, 0) throw 0; // remove once deploy is implemented`,
+      `    assert (false) throw 0xDEAD; // remove once deploy is implemented`,
       `    return (${name}.fromAddress(deployer.address), deployer.address);`,
       `}`,
     ].join("\n");
@@ -211,6 +221,8 @@ function placeholder(ty: string): string | null {
   if (ty === "bool") return "false";
   if (ty === "address") return "address.fromWorkchainAndHash(0, 0)";
   if (ty === "cell") return "beginCell().endCell()";
+  // `RemainingBitsAndRefs`: the rest of the storage cell, here nothing.
+  if (ty === "remaining" || ty === "slice") return "createEmptySlice()";
   if (ty.startsWith("map<")) return "[]";
   // Cell<T>, bitsN, arrays: cannot synthesize generically yet.
   return null;

@@ -79,9 +79,12 @@ export interface Message {
   headerOnlyParses: boolean;
 }
 
+/** The storage the contract is deployed with (see {@link Abi.storageTyIdx}). */
 export interface StorageSchema {
   structName: string | null;
   fields: Field[];
+  /** Set when the contract declares no storage at all (its wrapper's `fromStorage` takes none). */
+  absent?: true;
 }
 
 export interface SignatureInfo {
@@ -247,7 +250,7 @@ class Resolver {
 
   /** The runtime storage struct's name and fields, resolved from its `ty_idx`. */
   storageSchema(tyIdx: number | undefined): StorageSchema {
-    if (tyIdx === undefined) return { structName: null, fields: [] };
+    if (tyIdx === undefined) return { structName: null, fields: [], absent: true };
     const ty = this.resolveAlias(tyIdx);
     const fields = this.rawFields(ty, this.monomorph(ty)).map(
       ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0) }),
