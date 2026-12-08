@@ -4,12 +4,17 @@
   "description": "Generate adversarial (negative) test skeletons for Tolk/Acton smart contracts from their ABI",
   "keywords": [
     "ton",
+    "ton-blockchain",
     "tolk",
     "acton",
     "smart-contracts",
+    "abi",
     "testing",
+    "test-generation",
+    "negative-testing",
     "security",
     "code-generation",
+    "cli",
     "tvm"
   ],
   "license": "MIT",

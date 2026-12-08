@@ -15,6 +15,59 @@ survive — unknown opcodes, malformed bodies, replayed/expired/wrong-subwallet
 requests and cross-channel messages — each one asserted against the contract's
 own error codes and ready to run under `acton test`.
 
+```console
+$ npx tolk-adversary inspect build/abi/Order.json
+contract Order (abi schema 1.0)
+
+messages (3):
+  [internal] 0x9c73fba2/32 InitOrderRequest
+      - queryId: uint64
+      - threshold: uint8
+      ...
+  [internal] 0xa762230f/32 ApproveRequest
+      - queryId: uint64
+      - signerIndex: uint8
+  [internal] 0x00000000/32 TextComment
+      - comment: remaining
+
+storage (OrderStorageHeader):
+  - multisigAddress: address
+  - orderSeqno: uint256
+  - remaining: remaining
+...
+
+$ npx tolk-adversary generate build/abi/Order.json --project . --out tests/Order.adversarial.test.tolk
+wrote tests/Order.adversarial.test.tolk
+```
+
+```tolk
+fun deployTarget(): (Order, address) {
+    val deployer = testing.treasury("deployer");
+    val target = Order.fromStorage(OrderStorageHeader { multisigAddress: address.fromWorkchainAndHash(0, 0), orderSeqno: 0, remaining: createEmptySlice() });
+    target.deploy(deployer.address, { value: 1000000000 });
+    return (target, deployer.address);
+}
+
+get fun `test adversarial: rejects an unknown opcode`() {
+    val (target, from) = deployTarget();
+    val body = beginCell().storeUint(0xffffffff, 32).endCell();
+    val res = target.sendAny(from, body, { value: 100000000 });
+    expect(res).toHaveTx({ success: false, exitCode: 0xffff });
+}
+
+get fun `test adversarial: rejects a truncated InitOrderRequest body`() {
+    // opcode only; the 6 field(s) after it are missing
+    val (target, from) = deployTarget();
+    val body = beginCell().storeUint(0x9c73fba2, 32).endCell();
+    val res = target.sendAny(from, body, { value: 100000000 });
+    expect(res).toHaveTx({ success: false }); // cell underflow (exit 9)
+}
+```
+
+(The multisig `Order` contract from
+[acton-contracts](https://github.com/ton-blockchain/acton-contracts); its ABI is
+in `fixtures/`.)
+
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
 coverage checklist from the ABI. In the two cases it can't resolve from the ABI
 alone — a deploy it can't synthesize (array or tuple storage fields) or an exit
@@ -40,7 +93,12 @@ npx tolk-adversary generate path/to/Contract.json --project . --out tests/advers
 
 `generate` reads the project's Acton-generated wrapper (`wrappers/<Contract>.gen.tolk`)
 to learn the storage struct and its import, so run it from (or point `--project`
-at) the Acton project the ABI came from.
+at) the Acton project the ABI came from. The wrapper is looked up by the ABI's
+file name — `acton build` names the ABI and `acton wrapper` names the wrapper
+after the contract ID in `Acton.toml` — and then by the contract's own name.
+The generated file expects to sit one directory below the project root, next
+to `wrappers/` (as `tests/` does); for another layout pass the imports with
+`--wrapper-module` and `--storage-module`.
 
 From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 
@@ -70,11 +128,33 @@ request (with a public key in storage), each crafted request is signed with the
 deploy keypair so the tests reach the branch under test instead of the signature
 gate.
 
-Verified end-to-end (generated tests compile and pass under `acton test`) on the
-standard Jetton, the counter template, and the Telegram wallet (`WalletTg`).
+## Results on real contracts
+
+CI generates the tests for every contract of
+[ton-blockchain/acton-contracts](https://github.com/ton-blockchain/acton-contracts)
+and runs them under `acton test`. All 16 files compile; passing tests out of
+generated ones:
+
+| Contract | Passing | Why the rest fail |
+| --- | --- | --- |
+| Counter, JettonMinter, JettonWallet, NotcoinMinter, NotcoinWallet, NftCollection, Order | all (2, 9, 4, 9, 4, 5, 3) | |
+| DnsItem, NftItem | 6/7, 2/3 | the unknown opcode is rejected, but by the sender check that runs first (exit 405), not with `0xFFFF` |
+| Elector, Multisig | 8/9, 3/4 | accept an unknown opcode as a plain transfer |
+| DnsCollection | 1/2 | `FillUp` succeeds without its `queryId`, which the handler never reads |
+| HighloadWalletV3, WalletV5, RootDns | 0/2, 0/4, 0/1 | ignore every message they cannot authenticate or do not know, by design |
+| Config | 0/5 | every test aborts with exit code 7; not yet understood |
+
+So a generated test that fails is something to read, not necessarily something
+to fix: either the contract takes input it could refuse, or it refuses it for a
+reason the ABI does not show. Delete or adjust the tests that do not apply.
+
+No contract in this corpus exercises the signature and replay-header families;
+those were verified on the Telegram wallet (`WalletTg`).
 
 ## Limitations
 
+- The generated test file is overwritten on every run: keep hand-written cases
+  in another file.
 - A scaffolder, not a bug finder: assertions that need contract semantics are
   emitted as `// TODO`.
 - Full double-spend replay isn't generated — it needs a request that succeeds
