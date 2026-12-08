@@ -34,12 +34,15 @@ const MSG_VALUE = "100000000"; // 0.1 TON in nanotons
 interface Ctx {
   signed: boolean;
   publicKeyField: string | null;
+  /** Test titles used so far: each becomes a function name, which must be unique. */
+  titles: Set<string>;
 }
 
 export function generateAdversarialTests(contract: Contract, opts: GenerateOptions): string {
   const ctx: Ctx = {
     signed: contract.signature.wrapped && contract.signature.publicKeyField !== null,
     publicKeyField: contract.signature.publicKeyField,
+    titles: new Set(),
   };
   const out: string[] = [];
   const internal = contract.messages.filter((m) => m.channel === "internal");
@@ -248,7 +251,7 @@ function testBody(
   ctx: Ctx,
   comment?: string,
 ): string {
-  const lines = [`get fun \`test adversarial: ${title}\`() {`];
+  const lines = [`get fun \`test adversarial: ${uniqueTitle(ctx, title)}\`() {`];
   if (comment) lines.push(`    ${comment}`);
   if (ctx.signed) {
     lines.push(
@@ -267,6 +270,19 @@ function testBody(
   }
   lines.push(`    ${assertion}`, "}");
   return lines.join("\n");
+}
+
+/** `title`, or `title (2)`, `title (3)`… when an earlier test already took it. */
+function uniqueTitle(ctx: Ctx, title: string): string {
+  let unique = title;
+  for (let n = 2; ctx.titles.has(unique); n++) unique = `${title} (${n})`;
+  ctx.titles.add(unique);
+  return unique;
+}
+
+/** An integer as a Tolk hex literal. */
+function hex(n: number): string {
+  return n < 0 ? `-0x${(-n).toString(16)}` : `0x${n.toString(16)}`;
 }
 
 /** Header-validation tests: wrong seqno (replay), expired, wrong subwallet id. */
@@ -311,7 +327,7 @@ function headerTest(
     "    val signature = crypto.sign(kp.privateKey, request);",
     "    val body = beginCell().storeSlice(signature).storeSlice(request.beginParse()).endCell();",
     "    val res = target.sendAny(from, body, { value: " + MSG_VALUE + " });",
-    `    expect(res).toHaveTx({ success: false, exitCode: 0x${errorCode.toString(16)} });`,
+    `    expect(res).toHaveTx({ success: false, exitCode: ${hex(errorCode)} });`,
     "}",
   ].join("\n");
 }
@@ -369,5 +385,5 @@ function invalidMessageCode(c: Contract): number | null {
 
 function rejectAssertion(code: number | null): string {
   if (code === null) return "expect(res).toHaveTx({ success: false }); // TODO: confirm the exit code";
-  return `expect(res).toHaveTx({ success: false, exitCode: 0x${code.toString(16)} });`;
+  return `expect(res).toHaveTx({ success: false, exitCode: ${hex(code)} });`;
 }

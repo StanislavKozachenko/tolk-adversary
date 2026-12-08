@@ -72,7 +72,7 @@ export function loadAbi(path: string): Abi {
   return {
     contractName: asString(o["contract_name"]) ?? "<unnamed>",
     schemaVersion: schemaVersion(o["abi_schema_version"]),
-    uniqueTypes: asObjectArray(o["unique_types"]),
+    uniqueTypes: asTypeTable(o["unique_types"]),
     declarations: asObjectArray(o["declarations"]),
     structInstantiations: asObjectArray(o["struct_instantiations"]),
     incomingMessages: asBodyRefs(o["incoming_messages"]),
@@ -129,6 +129,12 @@ function asObjectArray(v: unknown): JsonObject[] {
   return v.filter((e): e is JsonObject => typeof e === "object" && e !== null && !Array.isArray(e));
 }
 
+/** The type table is addressed by position, so a damaged entry keeps its slot (as an unknown type). */
+function asTypeTable(v: unknown): JsonObject[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((e) => getObject(e) ?? {});
+}
+
 function asBodyRefs(v: unknown): BodyRef[] {
   return asObjectArray(v)
     .map((o) => getNum(o, "body_ty_idx"))
@@ -147,7 +153,8 @@ function asThrownErrors(v: unknown): ThrownError[] {
   return asObjectArray(v)
     .map((o): ThrownError | undefined => {
       const code = getNum(o, "err_code");
-      if (code === undefined) return undefined;
+      // Not an exit code a test could assert on (fractional, beyond exact integers).
+      if (code === undefined || !Number.isSafeInteger(code)) return undefined;
       const name = getStr(o, "name");
       const kind = getStr(o, "kind");
       const e: ThrownError = { err_code: code };
