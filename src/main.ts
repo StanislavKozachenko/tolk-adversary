@@ -6,11 +6,11 @@
  * commands live here so they can be called from tests.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { AbiError, loadAbi, UNNAMED } from "./abi";
-import { generateAdversarialTests, isImportSpecifier } from "./generate";
+import { generateAdversarialTests, isImportSpecifier, namedStorageTypes } from "./generate";
 import { formatSummary, resolveContract } from "./model";
 
 const USAGE = `tolk-adversary — adversarial test scaffolder for Tolk/Acton contracts
@@ -139,7 +139,8 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
     }
   }
 
-  const src = generateAdversarialTests(contract, { wrapperModule, storageModule, wrapperName });
+  const typeModules = findTypeModules(project, namedStorageTypes(contract), storageModule);
+  const src = generateAdversarialTests(contract, { wrapperModule, storageModule, wrapperName, typeModules });
   if (values.out === undefined) {
     process.stdout.write(src);
   } else {
@@ -153,6 +154,94 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
     console.log(`wrote ${values.out}`);
   }
   return 0;
+}
+
+/** Directories of a project that hold no contract sources. */
+const NOT_SOURCES = new Set(["node_modules", "tests", "wrappers", "build", "gen", "dist", "scripts"]);
+/** Bounds for the search below, so that pointing `--project` at `/` does not read a disk. */
+const MAX_SOURCE_FILES = 2000;
+const MAX_SOURCE_BYTES = 1024 * 1024;
+
+/**
+ * Import specifiers for the files of `project` that declare the given types,
+ * leaving out the storage file (imported anyway). Written like the wrapper's
+ * own imports, relative to a file one directory below the project root, which
+ * is where `tests/` and `wrappers/` are. A type that is not found is left out:
+ * the compiler then names it and the file to import.
+ */
+function findTypeModules(project: string, types: string[], storageModule: string | undefined): string[] {
+  if (types.length === 0) return [];
+  const declares = types.map(
+    (t) => new RegExp(`^\\s*(?:struct|enum)\\s*(?:\\([^)]*\\)\\s*)?\`?${escapeRegExp(t)}\`?(?![A-Za-z0-9_$])`, "m"),
+  );
+  const storageFile = storageModule === undefined ? undefined : sourceFile(project, storageModule);
+  const found = new Set<string>();
+  const pendingTypes = new Set(declares);
+  for (const file of tolkSources(project)) {
+    if (pendingTypes.size === 0) break;
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const re of pendingTypes) {
+      if (!re.test(text)) continue;
+      pendingTypes.delete(re);
+      if (sameFile(file, storageFile)) continue;
+      const spec = `../${relative(project, file).split(sep).join("/").replace(/\.tolk$/, "")}`;
+      if (isImportSpecifier(spec)) found.add(spec);
+    }
+  }
+  return [...found].sort();
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The `.tolk` files of a project, breadth first, skipping hidden and non-source directories. */
+function tolkSources(project: string): string[] {
+  const files: string[] = [];
+  const dirs = [project];
+  for (let i = 0; i < dirs.length && files.length < MAX_SOURCE_FILES; i++) {
+    const dir = dirs[i];
+    if (dir === undefined) break;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!e.name.startsWith(".") && !NOT_SOURCES.has(e.name)) dirs.push(path);
+      } else if (e.isFile() && e.name.endsWith(".tolk") && statSync(path).size <= MAX_SOURCE_BYTES) {
+        files.push(path);
+      }
+    }
+  }
+  return files;
+}
+
+/**
+ * The file an import specifier of the generated test refers to: `../x` is
+ * relative to a directory one below the project root, `@name/x` goes through
+ * Acton's import mappings, which by default map `name` to that directory.
+ */
+function sourceFile(project: string, spec: string): string {
+  const path = spec.startsWith("@") ? spec.slice(1) : join("tests", spec);
+  return `${resolve(project, path)}.tolk`;
+}
+
+function sameFile(a: string, b: string | undefined): boolean {
+  if (b === undefined) return false;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
 }
 
 /**

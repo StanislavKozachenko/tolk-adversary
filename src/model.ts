@@ -42,8 +42,10 @@ export interface Field {
 
 /** What a value of a type is made of, with aliases followed. */
 export type Shape =
-  /** A struct, as its fields in declaration order. */
-  | { kind: "struct"; fields: { name: string; shape: Shape }[] }
+  /** A struct, as its name and its fields in declaration order. */
+  | { kind: "struct"; name: string; fields: { name: string; shape: Shape }[] }
+  /** A `Cell<T>`, as the shape of `T`. */
+  | { kind: "cell"; inner: Shape }
   /** An enum and its first member (null when it declares none). */
   | { kind: "enum"; name: string; member: string | null }
   /** Anything else, as its type string. */
@@ -173,6 +175,12 @@ export function formatSummary(c: Contract): string {
     for (const f of m.fields) lines.push(`      - ${f.name}: ${f.ty}`);
   }
   lines.push("");
+  if (c.storage.absent) lines.push("storage: none");
+  else {
+    lines.push(`storage (${c.storage.structName ?? "not a struct"}):`);
+    for (const f of c.storage.fields) lines.push(`  - ${f.name}: ${f.ty}`);
+  }
+  lines.push("");
   lines.push(`get-methods (${c.getters.length}): ${c.getters.join(", ")}`);
   lines.push(`thrown errors (${c.errors.length}):`);
   for (const [name, code] of c.errors) lines.push(`  ${name} = ${code}`);
@@ -276,7 +284,10 @@ class Resolver {
         name,
         shape: this.shape(fty, depth + 1),
       }));
-      return { kind: "struct", fields };
+      return { kind: "struct", name: this.structName(ty) ?? "", fields };
+    }
+    if (kind === "cellOf" && depth < 6 && this.shapeBudget > 0) {
+      return { kind: "cell", inner: this.shape(getNum(this.ut(ty), "inner_ty_idx") ?? -1, depth + 1) };
     }
     if (kind === "EnumRef") {
       const name = getStr(this.ut(ty), "enum_name");

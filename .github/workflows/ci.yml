@@ -95,7 +95,7 @@ jobs:
           tar -xzf acton-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/acton"
           echo "$HOME/acton" >> "$GITHUB_PATH"
 
-      # counter: 32-bit opcodes; dial: 8-bit opcodes, storage with a nested struct and an enum
+      # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind
       - name: Generate adversarial tests and run them under acton
         run: |
           for project in counter:Counter dial:Dial; do
@@ -114,10 +114,15 @@ jobs:
           grep -F 'storeUint(0xde, 8)' tests/adversarial.test.tolk
           grep -F 'storeUint(0xbaddc0de, 32)' tests/adversarial.test.tolk
 
+      # Nested struct, enum, bits256, Cell<T> and string fields, with the enum and
+      # the struct in the cell imported from the files that declare them.
       - name: Check the synthesized dial deploy
         working-directory: e2e/dial
         run: |
-          grep -F 'Storage { id: 0, value: 0, mode: Mode.Idle, limits: { min: 0, max: 0 } }' tests/adversarial.test.tolk
+          grep -F 'mode: Mode.Idle, limits: { min: 0, max: 0 }, key: ("' tests/adversarial.test.tolk
+          grep -F '".hexToSlice() as bits256), packed: Limits { min: 0, max: 0 }.toCell(), label: "" }' tests/adversarial.test.tolk
+          grep -Fx 'import "../contracts/limits"' tests/adversarial.test.tolk
+          grep -Fx 'import "../contracts/mode"' tests/adversarial.test.tolk
 
   corpus:
     name: corpus (acton-contracts)

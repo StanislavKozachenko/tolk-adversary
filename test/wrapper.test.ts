@@ -138,4 +138,82 @@ describe("cli: locating the wrapper", () => {
     expect(src).toContain("val target = Mini.fromStorage();");
     expect(src).not.toContain("contracts/");
   });
+
+  describe("types the deploy names", () => {
+    /** A project whose storage (types.tolk) has an enum and a `Cell<Limits>` field. */
+    function typed(name: string, sources: Record<string, string>): { dir: string; abi: string } {
+      const dir = project(name, ["Mini"]);
+      writeFileSync(join(dir, "wrappers", "Mini.gen.tolk"), "/// Storage `Storage` is defined in `@contracts/types`\n");
+      for (const [file, text] of Object.entries(sources)) {
+        mkdirSync(join(dir, file, ".."), { recursive: true });
+        writeFileSync(join(dir, file), text);
+      }
+      const abi = abiFile(dir, "Mini.json", (a) => {
+        a.unique_types.push(
+          { kind: "EnumRef", enum_name: "Mode" },
+          { kind: "StructRef", struct_name: "Limits" },
+          { kind: "cellOf", inner_ty_idx: 4 },
+        );
+        a.declarations.push(
+          { kind: "enum", name: "Mode", ty_idx: 3, members: [{ name: "Idle", value: "0" }] },
+          { kind: "struct", name: "Limits", ty_idx: 4, fields: [{ name: "min", ty_idx: 0 }] },
+        );
+        (a.declarations[0]?.["fields"] as unknown[]).push({ name: "mode", ty_idx: 3 }, { name: "limits", ty_idx: 5 });
+      });
+      return { dir, abi };
+    }
+
+    const imports = (src: string): string[] => [...src.matchAll(/^import "([^"]+)"$/gm)].map((m) => m[1] ?? "");
+    const acton = ["@acton/emulation/network", "@acton/emulation/testing", "@acton/testing/expect"];
+
+    it("imports the files that declare them", () => {
+      const { dir, abi } = typed("spread", {
+        "contracts/types.tolk": "struct Storage {\n    id: uint32\n}\n",
+        "contracts/mode.tolk": "// modes\nenum Mode {\n    Idle\n}\n",
+        "contracts/lib/limits.tolk": "struct (0x01) Limits {\n    min: uint32\n}\n",
+        // Not sources: a test and a wrapper that mention the same names.
+        "tests/mode.test.tolk": "enum Mode { Idle }\n",
+        ".acton/std.tolk": "struct Limits {}\n",
+      });
+      const src = generate([abi, "--project", dir]);
+      expect(src).toContain("Mini.fromStorage(Storage { id: 0, mode: Mode.Idle, limits: Limits { min: 0 }.toCell() });");
+      expect(imports(src)).toEqual([
+        ...acton,
+        "../wrappers/Mini.gen",
+        "@contracts/types",
+        "../contracts/lib/limits",
+        "../contracts/mode",
+      ]);
+    });
+
+    it("does not import the storage file a second time", () => {
+      const { dir, abi } = typed("together", {
+        "contracts/types.tolk": "enum Mode { Idle }\nstruct Limits { min: uint32 }\nstruct Storage { id: uint32 }\n",
+      });
+      expect(imports(generate([abi, "--project", dir]))).toEqual([...acton, "../wrappers/Mini.gen", "@contracts/types"]);
+    });
+
+    it("recognizes the storage file given as a relative import", () => {
+      const { dir, abi } = typed("relative", {
+        "contracts/types.tolk": "enum Mode { Idle }\nstruct Storage { id: uint32 }\n",
+        "contracts/limits.tolk": "struct Limits { min: uint32 }\n",
+      });
+      const src = generate([abi, "--project", dir, "--storage-module", "../contracts/types"]);
+      expect(imports(src)).toEqual([...acton, "../wrappers/Mini.gen", "../contracts/types", "../contracts/limits"]);
+    });
+
+    it("does not mistake a longer name or a mention for the declaration", () => {
+      const { dir, abi } = typed("lookalikes", {
+        "contracts/types.tolk": "struct Storage { id: uint32 }\n",
+        "contracts/a.tolk": "struct LimitsV2 { min: uint32 }\nenum ModeKind { A }\n// enum Mode is declared elsewhere\nfun f(m: Mode) {}\n",
+        "contracts/b.tolk": "enum Mode { Idle }\nstruct Limits { min: uint32 }\n",
+      });
+      expect(imports(generate([abi, "--project", dir])).slice(-1)).toEqual(["../contracts/b"]);
+    });
+
+    it("generates without the import when a type is nowhere in the project", () => {
+      const { dir, abi } = typed("missing", { "contracts/types.tolk": "struct Storage { id: uint32 }\n" });
+      expect(imports(generate([abi, "--project", dir]))).toEqual([...acton, "../wrappers/Mini.gen", "@contracts/types"]);
+    });
+  });
 });
