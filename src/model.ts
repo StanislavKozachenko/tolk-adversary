@@ -13,6 +13,7 @@
  */
 
 import {
+  AbiError,
   displayErrorName,
   getArray,
   getNum,
@@ -21,6 +22,11 @@ import {
   type Abi,
   type JsonObject,
 } from "./abi";
+
+/** Most struct / field nodes a storage shape may expand to before it is left unresolved. */
+const MAX_SHAPE_NODES = 2000;
+/** `storeUint` writes at most 256 bits. */
+const MAX_PREFIX_LEN = 256;
 
 export type Channel = "internal" | "external";
 
@@ -131,6 +137,11 @@ function uintWidth(ty: string): number | null {
   return m?.[1] !== undefined ? Number(m[1]) : null;
 }
 
+/** A JSON value for an error message (`JSON.stringify` would turn `Infinity` into `null`). */
+function show(v: unknown): string {
+  return typeof v === "number" ? String(v) : (JSON.stringify(v) ?? String(v));
+}
+
 function headerRole(name: string): HeaderRole {
   if (/seqno/i.test(name)) return "seqno";
   if (/subwallet/i.test(name)) return "subwalletId";
@@ -162,6 +173,10 @@ export function formatSummary(c: Contract): string {
 class Resolver {
   private readonly declByName = new Map<string, JsonObject>();
   private readonly structInst = new Map<number, JsonObject>();
+  private readonly seqnoByType = new Map<number, boolean>();
+  private readonly nameByType = new Map<number, string>();
+  /** Nodes left for the storage shape; see {@link shape}. */
+  private shapeBudget = MAX_SHAPE_NODES;
 
   constructor(private readonly abi: Abi) {
     for (const d of abi.declarations) {
@@ -244,8 +259,10 @@ class Resolver {
   private shape(tyIdx: number, depth: number): Shape {
     const ty = this.resolveAlias(tyIdx);
     const kind = this.kind(ty);
-    // Bounded, so a self-referencing type table cannot recurse forever.
-    if (kind === "StructRef" && depth < 6) {
+    // Bounded in depth and in total size, so a self-referencing type table cannot
+    // recurse forever and a wide one cannot blow up into a huge literal.
+    this.shapeBudget--;
+    if (kind === "StructRef" && depth < 6 && this.shapeBudget > 0) {
       const fields = this.rawFields(ty, this.monomorph(ty)).map(([name, fty]) => ({
         name,
         shape: this.shape(fty, depth + 1),
@@ -275,18 +292,25 @@ class Resolver {
 
   /**
    * Does this message carry a replay header (a `seqno` field), directly or in a
-   * nested struct such as `SeqnoHeader`?
+   * nested struct such as `SeqnoHeader`? Each struct type is searched once: the
+   * answer is cached, and a type met again while it is being searched (a cycle)
+   * counts as "no".
    */
-  private hasSeqno(ty: number, mono: number[] | undefined, depth: number): boolean {
-    if (depth > 6) return false;
-    for (const [name, fty] of this.rawFields(ty, mono)) {
-      if (name === "seqno") return true;
-      const rty = this.resolveAlias(fty);
-      if (this.kind(rty) === "StructRef" && this.hasSeqno(rty, this.monomorph(rty), depth + 1)) {
-        return true;
+  private hasSeqno(ty: number): boolean {
+    const known = this.seqnoByType.get(ty);
+    if (known !== undefined) return known;
+    this.seqnoByType.set(ty, false);
+    let found = false;
+    for (const [name, fty] of this.rawFields(ty, this.monomorph(ty))) {
+      if (name === "seqno") found = true;
+      else {
+        const rty = this.resolveAlias(fty);
+        found = this.kind(rty) === "StructRef" && this.hasSeqno(rty);
       }
+      if (found) break;
     }
-    return false;
+    this.seqnoByType.set(ty, found);
+    return found;
   }
 
   /**
@@ -323,10 +347,34 @@ class Resolver {
   }
 
   private prefixOfDecl(decl: JsonObject | undefined): [number, number] | undefined {
-    const p = getObject(decl?.["prefix"]);
-    const num = getNum(p, "prefix_num");
-    if (num === undefined) return undefined;
-    return [num, getNum(p, "prefix_len") ?? 32];
+    return this.prefix(getObject(decl?.["prefix"]), getStr(decl, "name") ?? "?");
+  }
+
+  /**
+   * The `[opcode, length in bits]` of a `prefix_num` / `prefix_len` pair, or
+   * undefined when there is no prefix. A prefix that cannot be one (negative,
+   * fractional, wider than its length) is an error rather than something to
+   * write into a test.
+   */
+  private prefix(p: JsonObject | undefined, owner: string): [number, number] | undefined {
+    const num = p?.["prefix_num"];
+    if (num === undefined || num === null) return undefined;
+    const len = p?.["prefix_len"] ?? 32;
+    if (
+      typeof num !== "number" ||
+      typeof len !== "number" ||
+      !Number.isSafeInteger(num) ||
+      !Number.isInteger(len) ||
+      num < 0 ||
+      len < 1 ||
+      len > MAX_PREFIX_LEN ||
+      num >= 2 ** len
+    ) {
+      throw new AbiError(
+        `${owner} has an invalid opcode prefix (prefix_num ${show(num)}, prefix_len ${show(len)})`,
+      );
+    }
+    return [num, len];
   }
 
   expand(ch: Channel, bodyTyIdx: number, out: Message[]): void {
@@ -352,7 +400,7 @@ class Resolver {
           opcode: prefix[0],
           opcodeLen: prefix[1],
           fields: this.fields(ty, mono),
-          hasReplayHeader: this.hasSeqno(ty, mono, 0),
+          hasReplayHeader: this.hasSeqno(ty),
           header: this.headerFields(ty, mono),
           headerOnlyParses: this.headerOnlyParses(ty, mono),
         });
@@ -404,24 +452,39 @@ class Resolver {
       if (vty === undefined) continue;
       const rvty = this.resolveAlias(vty);
       const mono = this.monomorph(rvty);
+      const name = this.structName(rvty) ?? this.typeStr(rvty);
+      const prefix = this.prefix(vo, name);
       out.push({
         channel: ch,
-        name: this.structName(rvty) ?? this.typeStr(rvty),
-        opcode: getNum(vo, "prefix_num") ?? null,
-        opcodeLen: getNum(vo, "prefix_len") ?? 0,
+        name,
+        opcode: prefix?.[0] ?? null,
+        opcodeLen: prefix?.[1] ?? 0,
         fields: this.fields(rvty, mono),
-        hasReplayHeader: this.hasSeqno(rvty, mono, 0),
+        hasReplayHeader: this.hasSeqno(rvty),
         header: this.headerFields(rvty, mono),
         headerOnlyParses: this.headerOnlyParses(rvty, mono),
       });
     }
   }
 
+  /**
+   * A readable name for a type. Named once per type: a type met again while it
+   * is being named contains itself, and is cut off there.
+   */
   private typeStr(ty: number): string {
+    const known = this.nameByType.get(ty);
+    if (known !== undefined) return known;
+    this.nameByType.set(ty, "<recursive>");
+    const name = this.typeName(ty);
+    this.nameByType.set(ty, name);
+    return name;
+  }
+
+  private typeName(ty: number): string {
     const e = this.ut(ty);
     if (e === undefined) return `<oob ${ty}>`;
     const n = (k: string): number => getNum(e, k) ?? 0;
-    const inner = (k: string): number => getNum(e, k) ?? 0;
+    const inner = (k: string): string => this.typeStr(getNum(e, k) ?? -1);
     switch (this.kind(ty)) {
       case "uintN":
         return `uint${n("n")}`;
@@ -432,13 +495,13 @@ class Resolver {
       case "addressOpt":
         return "address?";
       case "nullable":
-        return `${this.typeStr(inner("inner_ty_idx"))}?`;
+        return `${inner("inner_ty_idx")}?`;
       case "cellOf":
-        return `Cell<${this.typeStr(inner("inner_ty_idx"))}>`;
+        return `Cell<${inner("inner_ty_idx")}>`;
       case "arrayOf":
-        return `[${this.typeStr(inner("inner_ty_idx"))}]`;
+        return `[${inner("inner_ty_idx")}]`;
       case "mapKV":
-        return `map<${this.typeStr(inner("key_ty_idx"))}, ${this.typeStr(inner("value_ty_idx"))}>`;
+        return `map<${inner("key_ty_idx")}, ${inner("value_ty_idx")}>`;
       case "StructRef":
         return getStr(e, "struct_name") ?? "struct";
       case "AliasRef":
