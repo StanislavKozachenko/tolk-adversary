@@ -9,8 +9,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { AbiError, loadAbi } from "./abi";
-import { generateAdversarialTests } from "./generate";
+import { AbiError, loadAbi, UNNAMED } from "./abi";
+import { generateAdversarialTests, isImportSpecifier } from "./generate";
 import { formatSummary, resolveContract } from "./model";
 
 const USAGE = `tolk-adversary — adversarial test scaffolder for Tolk/Acton contracts
@@ -109,6 +109,12 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
     return 1;
   }
   const contract = resolveContract(loadAbi(abiPath));
+  if (contract.name === UNNAMED) {
+    console.error(
+      `error: ${abiPath} has no contract name (its sources have no \`contract\` declaration), so there is no wrapper to test through`,
+    );
+    return 1;
+  }
   const project = values.project ?? ".";
   const wrapperModule = values["wrapper-module"] ?? `../wrappers/${contract.name}.gen`;
   const storageModule =
@@ -119,6 +125,16 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
       `error: could not find the storage import in ${project}/wrappers/${contract.name}.gen.tolk; pass --storage-module`,
     );
     return 1;
+  }
+
+  for (const [option, spec] of [
+    ["--wrapper-module", wrapperModule],
+    ["--storage-module", storageModule],
+  ] as const) {
+    if (!isImportSpecifier(spec)) {
+      console.error(`error: ${option} ${JSON.stringify(spec)} cannot be written as a Tolk import`);
+      return 1;
+    }
   }
 
   const src = generateAdversarialTests(contract, { wrapperModule, storageModule });
@@ -139,6 +155,8 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
 
 /** Read the storage import from the Acton-generated wrapper's header comment. */
 function deriveStorageModule(project: string, contractName: string): string | undefined {
+  // The name comes from the ABI: only look inside wrappers/, never along a path it spells.
+  if (/[/\\]/.test(contractName) || contractName === "." || contractName === "..") return undefined;
   const wrapperPath = join(project, "wrappers", `${contractName}.gen.tolk`);
   let text: string;
   try {

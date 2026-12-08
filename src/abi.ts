@@ -68,9 +68,10 @@ export function loadAbi(path: string): Abi {
       `${path} is not an Acton contract ABI (no \`unique_types\` table); generate one with \`acton build --output-abi <dir>\``,
     );
   }
+  checkNames(o, path);
 
   return {
-    contractName: asString(o["contract_name"]) ?? "<unnamed>",
+    contractName: asString(o["contract_name"]) || UNNAMED,
     schemaVersion: schemaVersion(o["abi_schema_version"]),
     uniqueTypes: asTypeTable(o["unique_types"]),
     declarations: asObjectArray(o["declarations"]),
@@ -81,6 +82,50 @@ export function loadAbi(path: string): Abi {
     thrownErrors: asThrownErrors(o["thrown_errors"]),
     storageTyIdx: getNum(getObject(o["storage"]), "storage_ty_idx"),
   };
+}
+
+/** `contractName` of an ABI built from sources without a `contract` declaration. */
+export const UNNAMED = "<unnamed>";
+
+/** Keys whose values are identifiers taken from the contract's sources. */
+const NAME_KEYS = new Set(["name", "contract_name", "struct_name", "alias_name", "enum_name", "name_t"]);
+/** Does `s` contain a control character or a line / paragraph separator? */
+export function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) return true;
+  }
+  return false;
+}
+
+/** No Tolk identifier, backticked ones included, contains a backtick or a control character. */
+function notInAName(s: string): boolean {
+  return s.includes("`") || hasControlChar(s);
+}
+
+/**
+ * Reject an ABI in which a name could not have come from the compiler. Names
+ * are written into the generated source and to the terminal, so a line break
+ * or a backtick in one would change what the output means.
+ */
+function checkNames(root: JsonObject, path: string): void {
+  // An explicit stack: the nesting depth of the file is not ours to trust.
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (Array.isArray(node)) {
+      for (const e of node) if (typeof e === "object" && e !== null) pending.push(e);
+      continue;
+    }
+    for (const [key, value] of Object.entries(node as JsonObject)) {
+      if (typeof value === "object" && value !== null) pending.push(value);
+      else if (typeof value === "string" && NAME_KEYS.has(key) && notInAName(value)) {
+        throw new AbiError(
+          `ABI ${path} has a ${key} that is not a Tolk identifier (it contains a backtick or a control character): ${JSON.stringify(value)}`,
+        );
+      }
+    }
+  }
 }
 
 export function displayErrorName(e: ThrownError): string {

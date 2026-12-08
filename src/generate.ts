@@ -19,6 +19,7 @@
  * stub for the maintainer to complete.
  */
 
+import { hasControlChar } from "./abi";
 import type { Contract, Field, HeaderField, HeaderRole, Message, Shape } from "./model";
 
 export interface GenerateOptions {
@@ -26,6 +27,35 @@ export interface GenerateOptions {
   wrapperModule: string;
   /** Import specifier for the storage struct's source, e.g. `../contracts/storage`. */
   storageModule: string;
+}
+
+/** Words the Tolk lexer reserves; a struct, field or enum of that name is written in backticks. */
+const KEYWORDS = new Set(
+  (
+    "_ as asm assert break builtin catch const continue do else enum export false fun global if import " +
+    "infix is lazy match mutate null operator private readonly repeat return self str struct throw tolk " +
+    "true try type val var while"
+  ).split(" "),
+);
+
+/**
+ * A name as an identifier in Tolk source: as it is when it is a plain one, in
+ * backticks otherwise (the ABI carries backticked identifiers without them).
+ */
+export function ident(name: string): string {
+  if (name === "" || name.includes("`") || hasControlChar(name)) throw new Error(`not a Tolk identifier: ${JSON.stringify(name)}`);
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !KEYWORDS.has(name) ? name : `\`${name}\``;
+}
+
+/** An import specifier between double quotes. */
+function importLine(spec: string): string {
+  if (!isImportSpecifier(spec)) throw new Error(`not an import specifier: ${JSON.stringify(spec)}`);
+  return `import "${spec}"`;
+}
+
+/** Can `spec` stand between the quotes of an `import "..."` without ending or escaping it? */
+export function isImportSpecifier(spec: string): boolean {
+  return spec !== "" && !spec.includes('"') && !spec.includes("\\") && !hasControlChar(spec);
 }
 
 const DEPLOY_VALUE = "1000000000"; // 1 TON in nanotons
@@ -86,22 +116,23 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
     'import "@acton/testing/expect"',
   ];
   if (ctx.signed) lines.push('import "@acton/crypto"');
-  lines.push(`import "${opts.wrapperModule}"`, `import "${opts.storageModule}"`);
+  lines.push(importLine(opts.wrapperModule), importLine(opts.storageModule));
   return lines.join("\n");
 }
 
 function deployTarget(c: Contract, ctx: Ctx): string {
   const { structName, fields } = c.storage;
+  const name = ident(c.name);
   const overrides = ctx.signed && ctx.publicKeyField ? { [ctx.publicKeyField]: "kp.publicKey" } : {};
   const literal = storageLiteral(structName, fields, overrides);
 
   if (literal === null || structName === null) {
     return [
       `// TODO: deploy ${c.name} with valid initial storage (could not synthesize it from the ABI).`,
-      `fun deployTarget(): (${c.name}, address) {`,
+      `fun deployTarget(): (${name}, address) {`,
       `    val deployer = testing.treasury("deployer");`,
       `    assert(false, 0) throw 0; // remove once deploy is implemented`,
-      `    return (${c.name}.fromAddress(deployer.address), deployer.address);`,
+      `    return (${name}.fromAddress(deployer.address), deployer.address);`,
       `}`,
     ].join("\n");
   }
@@ -110,10 +141,10 @@ function deployTarget(c: Contract, ctx: Ctx): string {
     return [
       `// Best-effort deploy synthesized from the storage schema. A keypair is created`,
       `// and its public key stored, so crafted requests can be signed past the signature gate.`,
-      `fun deployTarget(): (${c.name}, address, KeyPair) {`,
+      `fun deployTarget(): (${name}, address, KeyPair) {`,
       `    val deployer = testing.treasury("deployer");`,
       `    val kp = crypto.generateKeyPair();`,
-      `    val target = ${c.name}.fromStorage(${literal});`,
+      `    val target = ${name}.fromStorage(${literal});`,
       `    target.deploy(deployer.address, { value: ${DEPLOY_VALUE} });`,
       `    return (target, deployer.address, kp);`,
       `}`,
@@ -123,9 +154,9 @@ function deployTarget(c: Contract, ctx: Ctx): string {
   return [
     `// Best-effort deploy synthesized from the storage schema (placeholder values).`,
     `// Replace placeholders if a test needs the contract in a specific valid state.`,
-    `fun deployTarget(): (${c.name}, address) {`,
+    `fun deployTarget(): (${name}, address) {`,
     `    val deployer = testing.treasury("deployer");`,
-    `    val target = ${c.name}.fromStorage(${literal});`,
+    `    val target = ${name}.fromStorage(${literal});`,
     `    target.deploy(deployer.address, { value: ${DEPLOY_VALUE} });`,
     `    return (target, deployer.address);`,
     `}`,
@@ -139,14 +170,14 @@ function storageLiteral(
   overrides: Record<string, string>,
 ): string | null {
   if (structName === null) return null;
-  if (fields.length === 0) return `${structName} {}`;
+  if (fields.length === 0) return `${ident(structName)} {}`;
   const parts: string[] = [];
   for (const f of fields) {
     const v = overrides[f.name] ?? (f.shape ? shapePlaceholder(f.shape) : placeholder(f.ty));
     if (v === null) return null;
-    parts.push(`${f.name}: ${v}`);
+    parts.push(`${ident(f.name)}: ${v}`);
   }
-  return `${structName} { ${parts.join(", ")} }`;
+  return `${ident(structName)} { ${parts.join(", ")} }`;
 }
 
 /**
@@ -162,12 +193,12 @@ function shapePlaceholder(shape: Shape): string | null {
       for (const f of shape.fields) {
         const v = shapePlaceholder(f.shape);
         if (v === null) return null;
-        parts.push(`${f.name}: ${v}`);
+        parts.push(`${ident(f.name)}: ${v}`);
       }
       return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
     }
     case "enum":
-      return shape.member === null ? null : `${shape.name}.${shape.member}`;
+      return shape.member === null ? null : `${ident(shape.name)}.${ident(shape.member)}`;
     case "other":
       return placeholder(shape.ty);
   }
