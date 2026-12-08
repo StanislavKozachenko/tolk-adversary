@@ -77,6 +77,12 @@ export interface Message {
    * to synthesize the rest of the body.
    */
   headerOnlyParses: boolean;
+  /**
+   * Set when the message has fields but every one of them is a
+   * `RemainingBitsAndRefs`: the opcode alone is a complete body, so cutting the
+   * fields off does not make it malformed.
+   */
+  parsesWithoutFields?: true;
 }
 
 /** The storage the contract is deployed with (see {@link Abi.storageTyIdx}). */
@@ -349,6 +355,14 @@ class Resolver {
     return true;
   }
 
+  /** `parsesWithoutFields`, as a fragment to spread into a {@link Message}. */
+  private withoutFields(ty: number, mono: number[] | undefined): { parsesWithoutFields?: true } {
+    const fields = this.rawFields(ty, mono);
+    const allRemaining =
+      fields.length > 0 && fields.every(([, fty]) => this.kind(this.resolveAlias(fty)) === "remaining");
+    return allRemaining ? { parsesWithoutFields: true } : {};
+  }
+
   private prefixOfDecl(decl: JsonObject | undefined): [number, number] | undefined {
     return this.prefix(getObject(decl?.["prefix"]), getStr(decl, "name") ?? "?");
   }
@@ -406,6 +420,7 @@ class Resolver {
           hasReplayHeader: this.hasSeqno(ty),
           header: this.headerFields(ty, mono),
           headerOnlyParses: this.headerOnlyParses(ty, mono),
+          ...this.withoutFields(ty, mono),
         });
         return;
       }
@@ -466,6 +481,7 @@ class Resolver {
         hasReplayHeader: this.hasSeqno(rvty),
         header: this.headerFields(rvty, mono),
         headerOnlyParses: this.headerOnlyParses(rvty, mono),
+        ...this.withoutFields(rvty, mono),
       });
     }
   }
@@ -488,6 +504,8 @@ class Resolver {
     if (e === undefined) return `<oob ${ty}>`;
     const n = (k: string): number => getNum(e, k) ?? 0;
     const inner = (k: string): string => this.typeStr(getNum(e, k) ?? -1);
+    const items = (): string =>
+      (getArray(e, "items_ty_idx") ?? []).map((i) => this.typeStr(typeof i === "number" ? i : -1)).join(", ");
     switch (this.kind(ty)) {
       case "uintN":
         return `uint${n("n")}`;
@@ -495,6 +513,20 @@ class Resolver {
         return `int${n("n")}`;
       case "bitsN":
         return `bits${n("n")}`;
+      case "varintN":
+        return `varint${n("n")}`;
+      case "varuintN":
+        return `varuint${n("n")}`;
+      case "addressAny":
+        return "any_address";
+      case "nullLiteral":
+        return "null";
+      case "tensor":
+        return `(${items()})`;
+      case "shapedTuple":
+        return `[${items()}]`;
+      case "lispListOf":
+        return `lisp_list<${inner("inner_ty_idx")}>`;
       case "addressOpt":
         return "address?";
       case "nullable":
@@ -502,7 +534,7 @@ class Resolver {
       case "cellOf":
         return `Cell<${inner("inner_ty_idx")}>`;
       case "arrayOf":
-        return `[${inner("inner_ty_idx")}]`;
+        return `array<${inner("inner_ty_idx")}>`;
       case "mapKV":
         return `map<${inner("key_ty_idx")}, ${inner("value_ty_idx")}>`;
       case "StructRef":
