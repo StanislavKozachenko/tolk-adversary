@@ -6,8 +6,8 @@
  * commands live here so they can be called from tests.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { AbiError, loadAbi, UNNAMED } from "./abi";
 import { generateAdversarialTests, isImportSpecifier } from "./generate";
@@ -109,20 +109,22 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
     return 1;
   }
   const contract = resolveContract(loadAbi(abiPath));
-  if (contract.name === UNNAMED) {
+  const project = values.project ?? ".";
+  const wrapperName = findWrapperName(project, abiPath, contract.name);
+  if (wrapperName === undefined) {
     console.error(
-      `error: ${abiPath} has no contract name (its sources have no \`contract\` declaration), so there is no wrapper to test through`,
+      `error: cannot tell the wrapper's name: ${abiPath} has no contract name and its file name is not a contract ID`,
     );
     return 1;
   }
-  const project = values.project ?? ".";
-  const wrapperModule = values["wrapper-module"] ?? `../wrappers/${contract.name}.gen`;
-  const storageModule =
-    values["storage-module"] ?? deriveStorageModule(project, contract.name);
+  const wrapperModule = values["wrapper-module"] ?? `../wrappers/${wrapperName}.gen`;
+  const storageModule = contract.storage.absent
+    ? undefined
+    : (values["storage-module"] ?? deriveStorageModule(project, wrapperName));
 
-  if (storageModule === undefined) {
+  if (storageModule === undefined && !contract.storage.absent) {
     console.error(
-      `error: could not find the storage import in ${project}/wrappers/${contract.name}.gen.tolk; pass --storage-module`,
+      `error: could not find the storage import in ${project}/wrappers/${wrapperName}.gen.tolk; pass --storage-module`,
     );
     return 1;
   }
@@ -131,13 +133,13 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
     ["--wrapper-module", wrapperModule],
     ["--storage-module", storageModule],
   ] as const) {
-    if (!isImportSpecifier(spec)) {
+    if (spec !== undefined && !isImportSpecifier(spec)) {
       console.error(`error: ${option} ${JSON.stringify(spec)} cannot be written as a Tolk import`);
       return 1;
     }
   }
 
-  const src = generateAdversarialTests(contract, { wrapperModule, storageModule });
+  const src = generateAdversarialTests(contract, { wrapperModule, storageModule, wrapperName });
   if (values.out === undefined) {
     process.stdout.write(src);
   } else {
@@ -153,14 +155,43 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
   return 0;
 }
 
+/**
+ * The wrapper type's name. `acton wrapper` names the file and the type after
+ * the contract ID in Acton.toml in PascalCase, and `acton build` names the ABI
+ * file after the same ID, so the ABI's file name is the first candidate; the
+ * contract's own name (they usually agree) is the second. The first one with a
+ * wrapper file in the project wins.
+ */
+function findWrapperName(project: string, abiPath: string, contractName: string): string | undefined {
+  const fromFile = pascalCase(basename(abiPath).replace(/\.json$/i, ""));
+  const candidates = [fromFile, contractName].filter(isWrapperName);
+  return candidates.find((c) => existsSync(wrapperPath(project, c))) ?? (contractName === UNNAMED ? candidates[0] : contractName);
+}
+
+/** `acton wrapper`'s PascalCase: `_`, `-` and spaces separate words. */
+function pascalCase(id: string): string {
+  return id
+    .split(/[_\-\s]+/)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join("");
+}
+
+/** Acton only generates a wrapper for an ID that gives ASCII letters and digits, starting with a letter. */
+function isWrapperName(name: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9]*$/.test(name);
+}
+
+function wrapperPath(project: string, wrapperName: string): string {
+  return join(project, "wrappers", `${wrapperName}.gen.tolk`);
+}
+
 /** Read the storage import from the Acton-generated wrapper's header comment. */
-function deriveStorageModule(project: string, contractName: string): string | undefined {
-  // The name comes from the ABI: only look inside wrappers/, never along a path it spells.
-  if (/[/\\]/.test(contractName) || contractName === "." || contractName === "..") return undefined;
-  const wrapperPath = join(project, "wrappers", `${contractName}.gen.tolk`);
+function deriveStorageModule(project: string, wrapperName: string): string | undefined {
+  // The name can come from the ABI: only look inside wrappers/, never along a path it spells.
+  if (/[/\\]/.test(wrapperName) || wrapperName === "." || wrapperName === "..") return undefined;
   let text: string;
   try {
-    text = readFileSync(wrapperPath, "utf8");
+    text = readFileSync(wrapperPath(project, wrapperName), "utf8");
   } catch {
     return undefined;
   }

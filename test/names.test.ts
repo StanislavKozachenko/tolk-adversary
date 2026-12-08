@@ -165,9 +165,14 @@ describe("cli", () => {
   it.each([
     ["empty", ""],
     ["missing", undefined],
-  ])("generate refuses an ABI whose contract name is %s", (_, name) => {
-    const path = abiFile((abi) => Object.assign(abi, { contract_name: name }));
-    expect(fail(["generate", path, "--storage-module", "../contracts/types"])).toContain("has no contract name");
+  ])("generate refuses an ABI whose contract name is %s when its file name is no contract ID either", (_, name) => {
+    const abi = miniAbi();
+    Object.assign(abi, { contract_name: name });
+    const path = join(dir, "9-lives.json");
+    writeFileSync(path, JSON.stringify(abi));
+    expect(fail(["generate", path, "--storage-module", "../contracts/types"])).toContain(
+      "cannot tell the wrapper's name",
+    );
   });
 
   it.each([
