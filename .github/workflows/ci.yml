@@ -155,7 +155,7 @@ jobs:
           persist-credentials: false
 
       - name: Generate and run the adversarial tests for every contract
-        run: e2e/corpus.sh corpus corpus-report
+        run: bash e2e/corpus.sh corpus corpus-report
 
       - uses: actions/upload-artifact@v7
         if: always()
