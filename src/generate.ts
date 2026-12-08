@@ -91,7 +91,8 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
   out.push(deployTarget(contract, ctx, ident(opts.wrapperName ?? contract.name)));
   out.push(unknownOpcodeTest(contract, internal, ctx));
   for (const m of internal) {
-    if (m.fields.length > 0 && m.opcode !== null) out.push(truncatedBodyTest(m, ctx));
+    // Nothing to cut off a message without fields, or one that parses without them.
+    if (m.fields.length > 0 && m.opcode !== null && !m.parsesWithoutFields) out.push(truncatedBodyTest(m, ctx));
   }
 
   // M2: replay-header validation (only reachable past the signature gate, and
@@ -414,14 +415,15 @@ function crossChannelTest(c: Contract, ext: Message, ctx: Ctx): string {
 /**
  * The error an unknown opcode triggers. Across the standard contracts this is
  * the `else => throw 0xFFFF` fall-through (InvalidMessage / InvalidOpcode), so
- * prefer 0xFFFF; fall back to a name that clearly means "unknown message".
+ * prefer 0xFFFF; fall back to a name that ends in "unknown message" wording
+ * (`ERROR_INVALID_MESSAGE`, not `ERROR_INVALID_MESSAGE_TO_SEND`).
  * `ERROR_INVALID_OP` and similar are deliberately not matched — they are raised
  * inside handlers, not on an unrecognized opcode.
  */
 function invalidMessageCode(c: Contract): number | null {
   if (c.errors.some(([, code]) => code === 0xffff)) return 0xffff;
   for (const [name, code] of c.errors) {
-    if (/invalid.?message|wrong.?op|unknown.?op/i.test(name)) return code;
+    if (/(invalid.?message|wrong.?op(code)?|unknown.?op(code)?)$/i.test(name)) return code;
   }
   return null;
 }
