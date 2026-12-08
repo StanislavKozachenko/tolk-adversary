@@ -31,6 +31,11 @@ export interface GenerateOptions {
    */
   storageModule?: string | undefined;
   /**
+   * Import specifiers of other files that declare a type the deploy names (see
+   * {@link namedStorageTypes}). Tolk only sees symbols of files imported directly.
+   */
+  typeModules?: string[] | undefined;
+  /**
    * Name of the wrapper type. Acton names it after the contract ID in
    * `Acton.toml`, which can differ from the contract's own name (the default).
    */
@@ -127,6 +132,7 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
   if (ctx.signed) lines.push('import "@acton/crypto"');
   lines.push(importLine(opts.wrapperModule));
   if (opts.storageModule !== undefined) lines.push(importLine(opts.storageModule));
+  for (const spec of opts.typeModules ?? []) lines.push(importLine(spec));
   return lines.join("\n");
 }
 
@@ -210,22 +216,71 @@ function shapePlaceholder(shape: Shape): string | null {
     }
     case "enum":
       return shape.member === null ? null : `${ident(shape.name)}.${ident(shape.member)}`;
+    case "cell":
+      return cellPlaceholder(shape.inner);
     case "other":
       return placeholder(shape.ty);
   }
 }
 
+/**
+ * A `Cell<T>` value: the placeholder of `T`, `.toCell()`. Unlike a field, the
+ * receiver of a method call gives the compiler no type to infer, so `T` is
+ * written out: a struct by name, a scalar as a cast.
+ */
+function cellPlaceholder(inner: Shape): string | null {
+  const value = shapePlaceholder(inner);
+  if (value === null) return null;
+  if (inner.kind === "struct") return inner.name === "" ? null : `${ident(inner.name)} ${value}.toCell()`;
+  if (inner.kind === "other" && SCALAR.test(inner.ty)) {
+    // A bitsN placeholder is a cast already.
+    return value.endsWith(` as ${inner.ty})`) ? `${value}.toCell()` : `(${value} as ${inner.ty}).toCell()`;
+  }
+  return null;
+}
+
+/** Type names that are written the same way in Tolk source as in the model. */
+const SCALAR = /^(u?int\d+|varu?int\d+|bits\d+|coins|bool|address)$/;
+
+/**
+ * The types the synthesized deploy refers to by name — enums and structs inside
+ * a `Cell<…>` — which the generated file therefore has to import. Empty when
+ * the deploy is a stub.
+ */
+export function namedStorageTypes(contract: Contract): string[] {
+  const { structName, fields } = contract.storage;
+  if (contract.storage.absent || storageLiteral(structName, fields, {}) === null) return [];
+  const names = new Set<string>();
+  const visit = (shape: Shape, inCell: boolean): void => {
+    if (shape.kind === "enum") names.add(shape.name);
+    else if (shape.kind === "cell") visit(shape.inner, true);
+    else if (shape.kind === "struct") {
+      if (inCell) names.add(shape.name);
+      for (const f of shape.fields) visit(f.shape, false);
+    }
+  };
+  for (const f of fields) if (f.shape) visit(f.shape, false);
+  return [...names];
+}
+
 /** A compiling placeholder value for a field type, or null if none fits. */
 function placeholder(ty: string): string | null {
   if (ty.endsWith("?")) return "null";
-  if (ty === "coins" || ty === "int" || /^u?int\d+$/.test(ty)) return "0";
+  if (ty === "coins" || ty === "int" || /^(var)?u?int\d+$/.test(ty)) return "0";
+  if (ty === "string") return '""';
+  // A slice of N zero bits; a hex literal has 4 bits per digit.
+  const bits = /^bits(\d+)$/.exec(ty);
+  if (bits) {
+    const n = Number(bits[1]);
+    return n > 0 && n <= 1023 && n % 4 === 0 ? `("${"0".repeat(n / 4)}".hexToSlice() as ${ty})` : null;
+  }
   if (ty === "bool") return "false";
   if (ty === "address") return "address.fromWorkchainAndHash(0, 0)";
   if (ty === "cell") return "beginCell().endCell()";
   // `RemainingBitsAndRefs`: the rest of the storage cell, here nothing.
   if (ty === "remaining" || ty === "slice") return "createEmptySlice()";
   if (ty.startsWith("map<")) return "[]";
-  // Cell<T>, bitsN, arrays: cannot synthesize generically yet.
+  // Arrays, tuples, lisp lists, callables: cannot synthesize generically yet.
   return null;
 }
 

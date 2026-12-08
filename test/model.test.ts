@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
-import { resolveContract, type Contract } from "../src/model";
+import { formatSummary, resolveContract, type Contract } from "../src/model";
 
 function load(name: string): Contract {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -111,6 +111,7 @@ describe("resolver", () => {
         ty: "Limits",
         shape: {
           kind: "struct",
+          name: "Limits",
           fields: [
             { name: "min", shape: { kind: "other", ty: "uint32" } },
             { name: "since", shape: { kind: "other", ty: "uint32" } },
@@ -120,7 +121,27 @@ describe("resolver", () => {
       { name: "mode", ty: "Mode", shape: { kind: "enum", name: "Mode", member: "Idle" } },
       { name: "updatedAt", ty: "Timestamp", shape: { kind: "other", ty: "uint32" } },
       { name: "empty", ty: "Empty", shape: { kind: "enum", name: "Empty", member: null } },
-      { name: "packed", ty: "Cell<Limits>", shape: { kind: "other", ty: "Cell<Limits>" } },
+      {
+        name: "packed",
+        ty: "Cell<Limits>",
+        shape: {
+          kind: "cell",
+          inner: {
+            kind: "struct",
+            name: "Limits",
+            fields: [
+              { name: "min", shape: { kind: "other", ty: "uint32" } },
+              { name: "since", shape: { kind: "other", ty: "uint32" } },
+            ],
+          },
+        },
+      },
     ]);
+  });
+
+  it("prints the deployment storage in the summary", () => {
+    expect(formatSummary(load("JettonWallet"))).toContain(
+      ["storage (WalletStorage):", "  - jettonBalance: coins", "  - ownerAddress: address", "  - minterAddress: address", ""].join("\n"),
+    );
   });
 });

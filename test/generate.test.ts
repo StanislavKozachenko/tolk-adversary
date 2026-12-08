@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
-import { generateAdversarialTests, type GenerateOptions } from "../src/generate";
+import { generateAdversarialTests, namedStorageTypes, type GenerateOptions } from "../src/generate";
 import { resolveContract, type Contract, type Message, type Shape } from "../src/model";
 
 function gen(name: string, opts?: Partial<GenerateOptions>): string {
@@ -119,15 +119,19 @@ describe("generate", () => {
           ty: "Limits",
           shape: {
             kind: "struct",
+            name: "Limits",
             fields: [
               { name: "min", shape: uint32 },
-              { name: "window", shape: { kind: "struct", fields: [{ name: "owner", shape: { kind: "other", ty: "address?" } }] } },
+              {
+                name: "window",
+                shape: { kind: "struct", name: "Window", fields: [{ name: "owner", shape: { kind: "other", ty: "address?" } }] },
+              },
             ],
           },
         },
         { name: "mode", ty: "Mode", shape: { kind: "enum", name: "Mode", member: "Idle" } },
         { name: "updatedAt", ty: "Timestamp", shape: uint32 },
-        { name: "nothing", ty: "Nothing", shape: { kind: "struct", fields: [] } },
+        { name: "nothing", ty: "Nothing", shape: { kind: "struct", name: "Nothing", fields: [] } },
       ]);
       expect(src).toContain(
         "Dial.fromStorage(Storage { id: 0, limits: { min: 0, window: { owner: null } }, mode: Mode.Idle, updatedAt: 0, nothing: {} });",
@@ -135,8 +139,93 @@ describe("generate", () => {
       expect(src).not.toContain("TODO: deploy");
     });
 
+    it("builds bitsN, string, varint and Cell<T> fields", () => {
+      const limits: Shape = { kind: "struct", name: "Limits", fields: [{ name: "min", shape: uint32 }] };
+      const src = deploy([
+        { name: "key", ty: "bits256", shape: { kind: "other", ty: "bits256" } },
+        { name: "nibble", ty: "bits4", shape: { kind: "other", ty: "bits4" } },
+        { name: "label", ty: "string", shape: { kind: "other", ty: "string" } },
+        { name: "fee", ty: "varuint32", shape: { kind: "other", ty: "varuint32" } },
+        { name: "delta", ty: "varint16", shape: { kind: "other", ty: "varint16" } },
+        { name: "packed", ty: "Cell<Limits>", shape: { kind: "cell", inner: limits } },
+        { name: "empty", ty: "Cell<Nothing>", shape: { kind: "cell", inner: { kind: "struct", name: "Nothing", fields: [] } } },
+        { name: "hash", ty: "Cell<bits256>", shape: { kind: "cell", inner: { kind: "other", ty: "bits256" } } },
+        { name: "count", ty: "Cell<uint64>", shape: { kind: "cell", inner: { kind: "other", ty: "uint64" } } },
+        { name: "nested", ty: "Cell<Cell<Limits>>", shape: { kind: "cell", inner: { kind: "struct", name: "my box", fields: [{ name: "inner", shape: { kind: "cell", inner: limits } }] } } },
+      ]);
+      const zeros = "0".repeat(64);
+      expect(src).toContain(
+        "Dial.fromStorage(Storage { " +
+          [
+            `key: ("${zeros}".hexToSlice() as bits256)`,
+            'nibble: ("0".hexToSlice() as bits4)',
+            'label: ""',
+            "fee: 0",
+            "delta: 0",
+            "packed: Limits { min: 0 }.toCell()",
+            "empty: Nothing {}.toCell()",
+            `hash: ("${zeros}".hexToSlice() as bits256).toCell()`,
+            "count: (0 as uint64).toCell()",
+            "nested: `my box` { inner: Limits { min: 0 }.toCell() }.toCell()",
+          ].join(", ") +
+          " });",
+      );
+    });
+
     it.each<[string, Shape]>([
-      ["a nested field that can't be synthesized", { kind: "struct", fields: [{ name: "key", shape: { kind: "other", ty: "bits256" } }] }],
+      ["bits that are not whole hex digits", { kind: "other", ty: "bits7" }],
+      ["zero bits", { kind: "other", ty: "bits0" }],
+      ["more bits than a cell holds", { kind: "other", ty: "bits1024" }],
+      ["an array", { kind: "other", ty: "array<uint32>" }],
+      ["a cell of an enum", { kind: "cell", inner: { kind: "enum", name: "Mode", member: "Idle" } }],
+      ["a cell of an alias the model can't name in source", { kind: "cell", inner: { kind: "other", ty: "map<uint32, cell>" } }],
+      ["a cell of something that can't be built", { kind: "cell", inner: { kind: "other", ty: "callable" } }],
+    ])("keeps the TODO deploy for %s", (_, shape) => {
+      const src = deploy([{ name: "field", ty: "Thing", shape }]);
+      expect(src).toContain("TODO: deploy Dial with valid initial storage");
+    });
+
+    it("lists the types a deploy names, and none for a stub", () => {
+      const limits: Shape = { kind: "struct", name: "Limits", fields: [{ name: "mode", shape: { kind: "enum", name: "Mode", member: "Idle" } }] };
+      const fields = [
+        { name: "plain", ty: "Plain", shape: { kind: "struct", name: "Plain", fields: [{ name: "x", shape: uint32 }] } as Shape },
+        { name: "packed", ty: "Cell<Limits>", shape: { kind: "cell", inner: limits } as Shape },
+        { name: "kind", ty: "Kind", shape: { kind: "enum", name: "Kind", member: "A" } as Shape },
+      ];
+      const contract = (extra: Contract["storage"]["fields"]): Contract => ({
+        name: "Dial",
+        schema: "1.0",
+        messages: [],
+        getters: [],
+        errors: [],
+        storage: { structName: "Storage", fields: [...fields, ...extra] },
+        signature: { wrapped: false, publicKeyField: null },
+      });
+      // `Plain` is built as an untyped literal, so it is not named.
+      expect(namedStorageTypes(contract([])).sort()).toEqual(["Kind", "Limits", "Mode"]);
+      expect(namedStorageTypes(contract([{ name: "cb", ty: "callable", shape: { kind: "other", ty: "callable" } }]))).toEqual([]);
+    });
+
+    it("imports the modules given for those types after the storage module", () => {
+      const contract: Contract = {
+        name: "Dial",
+        schema: "1.0",
+        messages: [],
+        getters: [],
+        errors: [],
+        storage: { structName: "Storage", fields: [] },
+        signature: { wrapped: false, publicKeyField: null },
+      };
+      const src = generateAdversarialTests(contract, {
+        wrapperModule: "../wrappers/Dial.gen",
+        storageModule: "../contracts/types",
+        typeModules: ["../contracts/limits", "../contracts/mode"],
+      });
+      expect(src).toContain('import "../contracts/types"\nimport "../contracts/limits"\nimport "../contracts/mode"\n');
+    });
+
+    it.each<[string, Shape]>([
+      ["a nested field that can't be synthesized", { kind: "struct", name: "Thing", fields: [{ name: "callback", shape: { kind: "other", ty: "callable" } }] }],
       ["an enum without members", { kind: "enum", name: "Empty", member: null }],
     ])("keeps the TODO deploy for %s", (_, shape) => {
       const src = deploy([{ name: "field", ty: "Thing", shape }]);

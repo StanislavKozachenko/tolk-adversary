@@ -1,23 +1,20 @@
+import "limits"
+import "mode"
+
 enum Errors {
     InvalidMessage = 0xFFFF
 }
 
-enum Mode {
-    Idle = 0
-    Active = 1
-}
-
-struct Limits {
-    min: uint32
-    max: uint32
-}
-
-// A nested struct and an enum, which the synthesized deploy has to fill in.
+// Mode and Limits live in files of their own: the generated test has to find
+// and import them, since Tolk imports are not transitive.
 struct Storage {
     id: uint32
     value: uint32
     mode: Mode
     limits: Limits
+    key: bits256
+    packed: Cell<Limits>
+    label: string
 }
 
 fun Storage.load(): Storage {
