@@ -119,10 +119,56 @@ jobs:
         run: |
           grep -F 'Storage { id: 0, value: 0, mode: Mode.Idle, limits: { min: 0, max: 0 } }' tests/adversarial.test.tolk
 
+  corpus:
+    name: corpus (acton-contracts)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Install acton 1.2.0
+        run: |
+          base=https://github.com/ton-blockchain/acton/releases/download/v1.2.0
+          curl -fsSLO "$base/acton-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSLO "$base/acton-x86_64-unknown-linux-gnu.tar.gz.sha256"
+          sha256sum -c acton-x86_64-unknown-linux-gnu.tar.gz.sha256
+          mkdir -p "$HOME/acton"
+          tar -xzf acton-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/acton"
+          echo "$HOME/acton" >> "$GITHUB_PATH"
+
+      - name: Check out acton-contracts
+        uses: actions/checkout@v7
+        with:
+          repository: ton-blockchain/acton-contracts
+          ref: d721c3179696b453a9490fcfd2f30770f8c234b4
+          path: corpus
+          persist-credentials: false
+
+      # Compares the per-contract results with e2e/corpus.expected
+      - name: Generate and run the adversarial tests for every contract
+        run: bash e2e/corpus.sh corpus corpus-report
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: corpus-report
+          path: corpus-report
+          retention-days: 14
+
   ci-ok:
     name: CI ok
     if: always()
-    needs: [changes, test, e2e]
+    needs: [changes, test, e2e, corpus]
     runs-on: ubuntu-latest
     steps:
       # test and e2e are skipped for docs-only changes, which is fine; a failed
