@@ -10,6 +10,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.3.1] - 2026-12-10
+
+### Fixed
+
+- write a generic struct in a cell with its type arguments (#62)
+- build bits and bytes placeholders without naming their type (#58)
+
+### Changed
+
+- explain why the config tests abort with exit code 7 (#60)
+
+---
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
