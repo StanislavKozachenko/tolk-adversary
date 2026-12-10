@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { formatSummary, resolveContract, type Contract } from "../src/model";
+import { fieldsOf, miniAbi, resolveAbiObject } from "./helpers";
 
 function load(name: string): Contract {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -137,6 +138,55 @@ describe("resolver", () => {
         },
       },
     ]);
+  });
+
+  // The type table below is what acton 1.2.0 writes for `struct W<T> { v: T }`,
+  // `struct Pair<A, B> { a: A, b: B }` and fields of the types named in the test.
+  it("carries the type arguments of a generic struct, or null when one can't be written", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "StructRef", struct_name: "W", type_args_ty_idx: [0] }, // 3: W<uint32>
+      { kind: "genericT", name_t: "T" }, // 4
+      { kind: "StructRef", struct_name: "W", type_args_ty_idx: [4] }, // 5: the declaration
+      { kind: "EnumRef", enum_name: "Mode" }, // 6
+      { kind: "cellOf", inner_ty_idx: 3 }, // 7: Cell<W<uint32>>
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [2, 7] }, // 8: Pair<Ping, Cell<W<uint32>>>
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [4, 4] }, // 9: the declaration
+      { kind: "bitsN", n: 64 }, // 10
+      { kind: "StructRef", struct_name: "W", type_args_ty_idx: [10] }, // 11: W<bits64> or W<bytes8>
+      { kind: "StructRef", struct_name: "W", type_args_ty_idx: [6] }, // 12: W<Mode>
+      { kind: "StructRef", struct_name: "W" }, // 13: no arguments recorded
+    );
+    abi.declarations.push(
+      { kind: "struct", name: "W", ty_idx: 5, type_params: ["T"], fields: [{ name: "v", ty_idx: 4 }] },
+      { kind: "struct", name: "Pair", ty_idx: 9, type_params: ["A", "B"], fields: [{ name: "a", ty_idx: 4 }, { name: "b", ty_idx: 4 }] },
+      { kind: "enum", name: "Mode", ty_idx: 6, members: [{ name: "Idle", value: "0" }] },
+    );
+    fieldsOf(abi, 0).push(
+      { name: "w", ty_idx: 3 },
+      { name: "pair", ty_idx: 8 },
+      { name: "bits", ty_idx: 11 },
+      { name: "mode", ty_idx: 12 },
+      { name: "bare", ty_idx: 13 },
+      { name: "ping", ty_idx: 2 },
+    );
+    const typeArgs = Object.fromEntries(
+      resolveAbiObject(abi).storage.fields.map((f) => [f.name, f.shape?.kind === "struct" ? f.shape.typeArgs : "not a struct"]),
+    );
+    const uint32 = { name: "uint32", declared: false, args: [] };
+    expect(typeArgs).toEqual({
+      id: "not a struct",
+      w: [uint32],
+      pair: [
+        { name: "Ping", declared: true, args: [] },
+        { name: "Cell", declared: false, args: [{ name: "W", declared: true, args: [uint32] }] },
+      ],
+      bits: null,
+      mode: [{ name: "Mode", declared: true, args: [] }],
+      bare: null,
+      // A struct that is not generic has none.
+      ping: undefined,
+    });
   });
 
   it("prints the deployment storage in the summary", () => {

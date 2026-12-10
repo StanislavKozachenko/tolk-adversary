@@ -40,10 +40,24 @@ export interface Field {
   shape?: Shape;
 }
 
+/**
+ * A type as it can be written in Tolk source: a name, declared by the project
+ * (a struct or an enum) or built in (`int32`, `Cell`), and its type arguments.
+ */
+export interface TypeRef {
+  name: string;
+  declared: boolean;
+  args: TypeRef[];
+}
+
 /** What a value of a type is made of, with aliases followed. */
 export type Shape =
-  /** A struct, as its name and its fields in declaration order. */
-  | { kind: "struct"; name: string; fields: { name: string; shape: Shape }[] }
+  /**
+   * A struct, as its name and its fields in declaration order. `typeArgs` is
+   * there for an instantiation of a generic struct: its type arguments, or null
+   * when one of them can't be written in source.
+   */
+  | { kind: "struct"; name: string; fields: { name: string; shape: Shape }[]; typeArgs?: TypeRef[] | null }
   /** A `Cell<T>`, as the shape of `T`. */
   | { kind: "cell"; inner: Shape }
   /** An enum and its first member (null when it declares none). */
@@ -284,7 +298,13 @@ class Resolver {
         name,
         shape: this.shape(fty, depth + 1),
       }));
-      return { kind: "struct", name: this.structName(ty) ?? "", fields };
+      const typeArgs = this.typeArgs(ty, 0);
+      return {
+        kind: "struct",
+        name: this.structName(ty) ?? "",
+        fields,
+        ...(typeArgs === undefined ? {} : { typeArgs }),
+      };
     }
     if (kind === "cellOf" && depth < 6 && this.shapeBudget > 0) {
       return { kind: "cell", inner: this.shape(getNum(this.ut(ty), "inner_ty_idx") ?? -1, depth + 1) };
@@ -297,6 +317,65 @@ class Resolver {
       }
     }
     return { kind: "other", ty: this.typeStr(ty) };
+  }
+
+  /**
+   * The type arguments of the struct at `ty`: undefined when it is not generic,
+   * null when it is but an argument is missing or can't be written in source.
+   */
+  private typeArgs(ty: number, depth: number): TypeRef[] | null | undefined {
+    const args = getArray(this.ut(ty), "type_args_ty_idx");
+    const name = this.structName(ty);
+    const params = getArray(name === undefined ? undefined : this.declByName.get(name), "type_params");
+    if (args === undefined && (params === undefined || params.length === 0)) return undefined;
+    if (args === undefined || args.length === 0 || (params !== undefined && params.length !== args.length)) return null;
+    const refs: TypeRef[] = [];
+    for (const arg of args) {
+      const ref = typeof arg === "number" ? this.typeRef(arg, depth + 1) : null;
+      if (ref === null) return null;
+      refs.push(ref);
+    }
+    return refs;
+  }
+
+  /**
+   * A type as source, or null for one this does not know how to write. Among
+   * those are `bitsN` (the ABI's entry for `bytesN` too, so the name is not
+   * known), aliases, nullables, maps and unions.
+   */
+  private typeRef(ty: number, depth: number): TypeRef | null {
+    if (depth > 6) return null;
+    const e = this.ut(ty);
+    const kind = this.kind(ty);
+    const builtin = (name: string, args: TypeRef[] = []): TypeRef => ({ name, declared: false, args });
+    switch (kind) {
+      case "bool":
+      case "coins":
+      case "address":
+      case "cell":
+      case "string":
+        return builtin(kind);
+      case "intN":
+      case "uintN":
+      case "varintN":
+      case "varuintN":
+        return builtin(this.typeName(ty));
+      case "cellOf": {
+        const inner = this.typeRef(getNum(e, "inner_ty_idx") ?? -1, depth + 1);
+        return inner === null ? null : builtin("Cell", [inner]);
+      }
+      case "EnumRef": {
+        const name = getStr(e, "enum_name");
+        return name === undefined ? null : { name, declared: true, args: [] };
+      }
+      case "StructRef": {
+        const name = this.structName(ty);
+        const args = this.typeArgs(ty, depth);
+        return name === undefined || args === null ? null : { name, declared: true, args: args ?? [] };
+      }
+      default:
+        return null;
+    }
   }
 
   /** Is this incoming body a signature wrapper (a `bits512` signature + the request)? */

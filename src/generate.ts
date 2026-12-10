@@ -20,7 +20,7 @@
  */
 
 import { hasControlChar } from "./abi";
-import type { Contract, Field, HeaderField, HeaderRole, Message, Shape } from "./model";
+import type { Contract, Field, HeaderField, HeaderRole, Message, Shape, TypeRef } from "./model";
 
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
@@ -251,8 +251,9 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>): string | null {
 /**
  * A `Cell<T>` value: the placeholder of `T`, `.toCell()`. Unlike a field, the
  * receiver of a method call gives the compiler no type to infer, so `T` is
- * written out: a struct by name, a scalar as a cast. Bits, whose type can't be
- * named (see {@link HELPERS}), go through a helper that returns the cell.
+ * written out: a struct by name, with its type arguments when it is generic, a
+ * scalar as a cast. Bits, whose type can't be named (see {@link HELPERS}), go
+ * through a helper that returns the cell.
  */
 function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
   if (inner.kind === "other" && BITS.test(inner.ty)) {
@@ -263,9 +264,19 @@ function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
   }
   const value = shapePlaceholder(inner, used);
   if (value === null) return null;
-  if (inner.kind === "struct") return inner.name === "" ? null : `${ident(inner.name)} ${value}.toCell()`;
+  if (inner.kind === "struct") {
+    // A generic struct needs its arguments: the literal alone does not give them.
+    if (inner.name === "" || inner.typeArgs === null) return null;
+    return `${typeSource({ name: inner.name, declared: true, args: inner.typeArgs ?? [] })} ${value}.toCell()`;
+  }
   if (inner.kind === "other" && SCALAR.test(inner.ty)) return `(${value} as ${inner.ty}).toCell()`;
   return null;
+}
+
+/** A type written out: `Limits`, `W<int32>`, `Pair<Limits, Cell<Mode>>`. */
+function typeSource(ref: TypeRef): string {
+  const name = ref.declared ? ident(ref.name) : ref.name;
+  return ref.args.length === 0 ? name : `${name}<${ref.args.map(typeSource).join(", ")}>`;
 }
 
 /** Type names that are written the same way in Tolk source as in the model. */
@@ -281,19 +292,23 @@ function zeroBits(ty: string): string | null {
 }
 
 /**
- * The types the synthesized deploy refers to by name — enums and structs inside
- * a `Cell<…>` — which the generated file therefore has to import. Empty when
- * the deploy is a stub.
+ * The types the synthesized deploy refers to by name — enums, structs inside a
+ * `Cell<…>` and what the type arguments of those structs name — which the
+ * generated file therefore has to import. Empty when the deploy is a stub.
  */
 export function namedStorageTypes(contract: Contract): string[] {
   const { structName, fields } = contract.storage;
   if (contract.storage.absent || storageLiteral(structName, fields, {}) === null) return [];
   const names = new Set<string>();
+  const visitRef = (ref: TypeRef): void => {
+    if (ref.declared) names.add(ref.name);
+    ref.args.forEach(visitRef);
+  };
   const visit = (shape: Shape, inCell: boolean): void => {
     if (shape.kind === "enum") names.add(shape.name);
     else if (shape.kind === "cell") visit(shape.inner, true);
     else if (shape.kind === "struct") {
-      if (inCell) names.add(shape.name);
+      if (inCell) visitRef({ name: shape.name, declared: true, args: shape.typeArgs ?? [] });
       for (const f of shape.fields) visit(f.shape, false);
     }
   };

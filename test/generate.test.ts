@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { generateAdversarialTests, namedStorageTypes, type GenerateOptions } from "../src/generate";
-import { resolveContract, type Contract, type Message, type Shape } from "../src/model";
+import { resolveContract, type Contract, type Message, type Shape, type TypeRef } from "../src/model";
 
 function gen(name: string, opts?: Partial<GenerateOptions>): string {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -207,6 +207,26 @@ describe("generate", () => {
       expect(stub).not.toContain("placeholderBits");
     });
 
+    it("writes a generic struct in a cell with its type arguments, and only there", () => {
+      const builtin = (name: string, args: TypeRef[] = []): TypeRef => ({ name, declared: false, args });
+      const named = (name: string, args: TypeRef[] = []): TypeRef => ({ name, declared: true, args });
+      const w = (typeArgs: TypeRef[] | null): Shape => ({ kind: "struct", name: "W", fields: [{ name: "v", shape: uint32 }], typeArgs });
+      const src = deploy([
+        { name: "boxed", ty: "Cell<W>", shape: { kind: "cell", inner: w([builtin("uint32")]) } },
+        { name: "deep", ty: "Cell<W>", shape: { kind: "cell", inner: w([named("my pair", [named("Limits"), builtin("Cell", [named("Mode")])])]) } },
+        { name: "inline", ty: "W", shape: w([builtin("uint32")]) },
+        { name: "unnamed", ty: "W", shape: w(null) },
+      ]);
+      expect(src).toContain(
+        "Storage { boxed: W<uint32> { v: 0 }.toCell(), deep: W<`my pair`<Limits, Cell<Mode>>> { v: 0 }.toCell(), inline: { v: 0 }, unnamed: { v: 0 } }",
+      );
+
+      // Without the arguments the literal may not compile, so there is no deploy.
+      const stub = deploy([{ name: "boxed", ty: "Cell<W>", shape: { kind: "cell", inner: w(null) } }]);
+      expect(stub).toContain("TODO: deploy Dial with valid initial storage");
+      expect(stub).not.toContain(".fromStorage(");
+    });
+
     it.each<[string, Shape]>([
       ["bits that are not whole hex digits", { kind: "other", ty: "bits7" }],
       ["zero bits", { kind: "other", ty: "bits0" }],
@@ -239,6 +259,19 @@ describe("generate", () => {
       });
       // `Plain` is built as an untyped literal, so it is not named.
       expect(namedStorageTypes(contract([])).sort()).toEqual(["Kind", "Limits", "Mode"]);
+      // The type arguments of a struct in a cell are named too, the built-in ones aside.
+      const generic: Shape = {
+        kind: "cell",
+        inner: {
+          kind: "struct",
+          name: "W",
+          fields: [],
+          typeArgs: [{ name: "Pair", declared: true, args: [{ name: "Item", declared: true, args: [] }, { name: "uint32", declared: false, args: [] }] }],
+        },
+      };
+      expect(namedStorageTypes(contract([{ name: "boxed", ty: "Cell<W>", shape: generic }])).sort()).toEqual(
+        ["Item", "Kind", "Limits", "Mode", "Pair", "W"],
+      );
       expect(namedStorageTypes(contract([{ name: "cb", ty: "callable", shape: { kind: "other", ty: "callable" } }]))).toEqual([]);
     });
 
