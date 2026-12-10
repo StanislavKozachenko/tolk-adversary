@@ -119,11 +119,11 @@ signature contracts). Nested structs are filled in field by field, enums with
 their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
 `bytesN` with zero bits (through a one-line generic helper written into the
 file, since the ABI does not tell the two apart), and aliases with a placeholder
-of the type behind them. Types the
-deploy has to name (an enum, the struct inside a `Cell<…>`) are imported from
-the project file that declares them. When a storage field can't be synthesized,
-`deployTarget()` degrades to a `// TODO` stub that fails its tests until it is
-filled in.
+of the type behind them. Types the deploy has to name (an enum, the struct
+inside a `Cell<…>` and, when that struct is generic, its type arguments) are
+imported from the project file that declares them. When a storage field can't be
+synthesized, `deployTarget()` degrades to a `// TODO` stub that fails its tests
+until it is filled in.
 
 **Signature-aware.** When the incoming body is a `bits512` signature plus the
 request (with a public key in storage), each crafted request is signed with the
@@ -170,7 +170,10 @@ those were verified on the Telegram wallet (`WalletTg`).
 - Sends use the internal entry (`sendAny`); external-channel delivery is future
   work. Cross-channel coverage already exercises the channel separation.
 - Storage with array, tuple or `lisp_list` fields, or a `bitsN` whose width is
-  not a multiple of 4 bits, falls back to a `// TODO` deploy.
+  not a multiple of 4 bits, falls back to a `// TODO` deploy. So does a `Cell<…>`
+  of a generic struct when a type argument is something other than an integer,
+  `coins`, `bool`, `address`, `cell`, `string`, a struct, an enum or a `Cell` of
+  these (a `bitsN` / `bytesN`, an alias, a nullable, a map).
 - The files declaring the types a deploy names are searched for under
   `--project` (not in `tests/`, `wrappers/`, `build/` or hidden directories). A
   type that is not found is left without an import, and the compiler says which
