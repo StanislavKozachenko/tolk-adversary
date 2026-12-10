@@ -144,11 +144,17 @@ generated ones:
 | Elector, Multisig | 8/9, 3/4 | accept an unknown opcode as a plain transfer |
 | DnsCollection | 1/2 | `FillUp` succeeds without its `queryId`, which the handler never reads |
 | HighloadWalletV3, WalletV5, RootDns | 0/2, 0/4, 0/1 | ignore every message they cannot authenticate or do not know, by design |
-| Config | 0/5 | every test aborts with exit code 7; not yet understood |
+| Config | 0/5 | the deploy itself aborts with exit code 7: `ConfigDict`, a `map<int32, cell>` with its own serializer, stores the dictionary root as a reference, and the placeholder `[]` (an empty map) has none |
 
 So a generated test that fails is something to read, not necessarily something
-to fix: either the contract takes input it could refuse, or it refuses it for a
-reason the ABI does not show. Delete or adjust the tests that do not apply.
+to fix: the contract takes input it could refuse, it refuses it for a reason the
+ABI does not show, or, as with Config, a placeholder is not a value the storage
+can be built from. `acton test --backtrace full` shows which: there the exit
+comes from `ConfigDict.packToBuilder`, called by `deployTarget()`, before
+anything is sent. Delete or adjust the tests that do not apply, and replace the
+placeholders the contract cannot start from. (For Config that is not the end of
+it: with one entry put into `config` by hand the deploy goes through, and the
+five tests then fail because the contract does not fail on their messages.)
 
 No contract in this corpus exercises the signature and replay-header families;
 those were verified on the Telegram wallet (`WalletTg`).
