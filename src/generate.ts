@@ -15,7 +15,7 @@
  *
  * The deploy is synthesized best-effort from the storage schema with placeholder
  * values. When every storage field has a concrete placeholder the generated
- * `deployTarget()` compiles and runs as-is; otherwise it degrades to a `// TODO`
+ * `deployTarget()` is written out in full; otherwise it degrades to a `// TODO`
  * stub for the maintainer to complete.
  */
 
@@ -140,8 +140,11 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
 function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   const { structName, fields } = c.storage;
   const overrides = ctx.signed && ctx.publicKeyField ? { [ctx.publicKeyField]: "kp.publicKey" } : {};
+  const used = new Set<Helper>();
   // Without storage the wrapper's `fromStorage` takes no storage argument.
-  const literal = c.storage.absent ? "" : storageLiteral(structName, fields, overrides);
+  const literal = c.storage.absent ? "" : storageLiteral(structName, fields, overrides, used);
+  // The helpers the literal calls, in a fixed order, ahead of the deploy.
+  const helpers = HELPER_NAMES.filter((h) => used.has(h)).map((h) => HELPERS[h]);
 
   if (literal === null) {
     return [
@@ -156,6 +159,7 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
 
   if (ctx.signed) {
     return [
+      ...helpers,
       `// Best-effort deploy synthesized from the storage schema. A keypair is created`,
       `// and its public key stored, so crafted requests can be signed past the signature gate.`,
       `fun deployTarget(): (${name}, address, KeyPair) {`,
@@ -169,6 +173,7 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   }
 
   return [
+    ...helpers,
     `// Best-effort deploy synthesized from the storage schema (placeholder values).`,
     `// Replace placeholders if a test needs the contract in a specific valid state.`,
     `fun deployTarget(): (${name}, address) {`,
@@ -180,17 +185,37 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   ].join("\n");
 }
 
-/** A `Struct { field: placeholder, ... }` literal, or null if any field can't be synthesized. */
+/**
+ * Functions a synthesized deploy may call, each followed by a blank line; only
+ * the ones it calls are written into the file.
+ *
+ * The ABI gives `bitsN` and `bytesN` the same entry (`bitsN` with the width in
+ * bits), and Tolk does not assign one to the other, so a placeholder cannot
+ * name its type in a cast. These take the type from where the value goes.
+ */
+const HELPERS = {
+  placeholderBits: "fun placeholderBits<T>(zeros: slice): T { return zeros as T; }\n",
+  placeholderBitsCell: "fun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }\n",
+} as const;
+type Helper = keyof typeof HELPERS;
+const HELPER_NAMES = Object.keys(HELPERS) as Helper[];
+
+/**
+ * A `Struct { field: placeholder, ... }` literal, or null if any field can't be
+ * synthesized. The helpers it calls are added to `used` (which may also receive
+ * some when the result is null).
+ */
 function storageLiteral(
   structName: string | null,
   fields: Field[],
   overrides: Record<string, string>,
+  used: Set<Helper> = new Set(),
 ): string | null {
   if (structName === null) return null;
   if (fields.length === 0) return `${ident(structName)} {}`;
   const parts: string[] = [];
   for (const f of fields) {
-    const v = overrides[f.name] ?? (f.shape ? shapePlaceholder(f.shape) : placeholder(f.ty));
+    const v = overrides[f.name] ?? (f.shape ? shapePlaceholder(f.shape, used) : placeholder(f.ty, used));
     if (v === null) return null;
     parts.push(`${ident(f.name)}: ${v}`);
   }
@@ -203,12 +228,12 @@ function storageLiteral(
  * type is inferred from the field, so the struct needs no import), an enum its
  * first member.
  */
-function shapePlaceholder(shape: Shape): string | null {
+function shapePlaceholder(shape: Shape, used: Set<Helper>): string | null {
   switch (shape.kind) {
     case "struct": {
       const parts: string[] = [];
       for (const f of shape.fields) {
-        const v = shapePlaceholder(f.shape);
+        const v = shapePlaceholder(f.shape, used);
         if (v === null) return null;
         parts.push(`${ident(f.name)}: ${v}`);
       }
@@ -217,30 +242,43 @@ function shapePlaceholder(shape: Shape): string | null {
     case "enum":
       return shape.member === null ? null : `${ident(shape.name)}.${ident(shape.member)}`;
     case "cell":
-      return cellPlaceholder(shape.inner);
+      return cellPlaceholder(shape.inner, used);
     case "other":
-      return placeholder(shape.ty);
+      return placeholder(shape.ty, used);
   }
 }
 
 /**
  * A `Cell<T>` value: the placeholder of `T`, `.toCell()`. Unlike a field, the
  * receiver of a method call gives the compiler no type to infer, so `T` is
- * written out: a struct by name, a scalar as a cast.
+ * written out: a struct by name, a scalar as a cast. Bits, whose type can't be
+ * named (see {@link HELPERS}), go through a helper that returns the cell.
  */
-function cellPlaceholder(inner: Shape): string | null {
-  const value = shapePlaceholder(inner);
+function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
+  if (inner.kind === "other" && BITS.test(inner.ty)) {
+    const zeros = zeroBits(inner.ty);
+    if (zeros === null) return null;
+    used.add("placeholderBitsCell");
+    return `placeholderBitsCell(${zeros})`;
+  }
+  const value = shapePlaceholder(inner, used);
   if (value === null) return null;
   if (inner.kind === "struct") return inner.name === "" ? null : `${ident(inner.name)} ${value}.toCell()`;
-  if (inner.kind === "other" && SCALAR.test(inner.ty)) {
-    // A bitsN placeholder is a cast already.
-    return value.endsWith(` as ${inner.ty})`) ? `${value}.toCell()` : `(${value} as ${inner.ty}).toCell()`;
-  }
+  if (inner.kind === "other" && SCALAR.test(inner.ty)) return `(${value} as ${inner.ty}).toCell()`;
   return null;
 }
 
 /** Type names that are written the same way in Tolk source as in the model. */
-const SCALAR = /^(u?int\d+|varu?int\d+|bits\d+|coins|bool|address)$/;
+const SCALAR = /^(u?int\d+|varu?int\d+|coins|bool|address)$/;
+/** What the model calls both `bitsN` and `bytesN`: N is in bits either way. */
+const BITS = /^bits(\d+)$/;
+
+/** A slice of as many zero bits as `ty` (`bitsN`) holds, or null if a hex literal can't give that many. */
+function zeroBits(ty: string): string | null {
+  const n = Number(BITS.exec(ty)?.[1]);
+  // A hex literal has 4 bits per digit, a cell at most 1023 bits.
+  return n > 0 && n <= 1023 && n % 4 === 0 ? `"${"0".repeat(n / 4)}".hexToSlice()` : null;
+}
 
 /**
  * The types the synthesized deploy refers to by name — enums and structs inside
@@ -264,15 +302,15 @@ export function namedStorageTypes(contract: Contract): string[] {
 }
 
 /** A compiling placeholder value for a field type, or null if none fits. */
-function placeholder(ty: string): string | null {
+function placeholder(ty: string, used: Set<Helper>): string | null {
   if (ty.endsWith("?")) return "null";
   if (ty === "coins" || ty === "int" || /^(var)?u?int\d+$/.test(ty)) return "0";
   if (ty === "string") return '""';
-  // A slice of N zero bits; a hex literal has 4 bits per digit.
-  const bits = /^bits(\d+)$/.exec(ty);
-  if (bits) {
-    const n = Number(bits[1]);
-    return n > 0 && n <= 1023 && n % 4 === 0 ? `("${"0".repeat(n / 4)}".hexToSlice() as ${ty})` : null;
+  if (BITS.test(ty)) {
+    const zeros = zeroBits(ty);
+    if (zeros === null) return null;
+    used.add("placeholderBits");
+    return `placeholderBits(${zeros})`;
   }
   if (ty === "bool") return "false";
   if (ty === "address") return "address.fromWorkchainAndHash(0, 0)";

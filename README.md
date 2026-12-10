@@ -116,8 +116,10 @@ From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 Each test deploys the contract through a best-effort `deployTarget()` synthesized
 from the storage schema (placeholder values; a generated keypair's public key for
 signature contracts). Nested structs are filled in field by field, enums with
-their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` with
-zero bits, and aliases with a placeholder of the type behind them. Types the
+their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
+`bytesN` with zero bits (through a one-line generic helper written into the
+file, since the ABI does not tell the two apart), and aliases with a placeholder
+of the type behind them. Types the
 deploy has to name (an enum, the struct inside a `Cell<…>`) are imported from
 the project file that declares them. When a storage field can't be synthesized,
 `deployTarget()` degrades to a `// TODO` stub that fails its tests until it is
@@ -161,8 +163,8 @@ those were verified on the Telegram wallet (`WalletTg`).
   once, which is contract-specific.
 - Sends use the internal entry (`sendAny`); external-channel delivery is future
   work. Cross-channel coverage already exercises the channel separation.
-- Storage with array, tuple or `lisp_list` fields, or a `bitsN` that is not a
-  whole number of hex digits, falls back to a `// TODO` deploy.
+- Storage with array, tuple or `lisp_list` fields, or a `bitsN` whose width is
+  not a multiple of 4 bits, falls back to a `// TODO` deploy.
 - The files declaring the types a deploy names are searched for under
   `--project` (not in `tests/`, `wrappers/`, `build/` or hidden directories). A
   type that is not found is left without an import, and the compiler says which
