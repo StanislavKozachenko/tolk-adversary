@@ -157,14 +157,14 @@ describe("generate", () => {
       expect(src).toContain(
         "Dial.fromStorage(Storage { " +
           [
-            `key: ("${zeros}".hexToSlice() as bits256)`,
-            'nibble: ("0".hexToSlice() as bits4)',
+            `key: placeholderBits("${zeros}".hexToSlice())`,
+            'nibble: placeholderBits("0".hexToSlice())',
             'label: ""',
             "fee: 0",
             "delta: 0",
             "packed: Limits { min: 0 }.toCell()",
             "empty: Nothing {}.toCell()",
-            `hash: ("${zeros}".hexToSlice() as bits256).toCell()`,
+            `hash: placeholderBitsCell("${zeros}".hexToSlice())`,
             "count: (0 as uint64).toCell()",
             "nested: `my box` { inner: Limits { min: 0 }.toCell() }.toCell()",
           ].join(", ") +
@@ -172,10 +172,46 @@ describe("generate", () => {
       );
     });
 
+    // The ABI calls `bytesN` `bitsN` too, so a cast to `bitsN` would not compile for it.
+    it("builds bits without naming their type, through helpers it declares only when used", () => {
+      const bits64: Shape = { kind: "other", ty: "bits64" };
+      const bitsHelper = "\nfun placeholderBits<T>(zeros: slice): T { return zeros as T; }\n";
+      const cellHelper = "\nfun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }\n";
+
+      const none = deploy([{ name: "id", ty: "uint32", shape: uint32 }]);
+      expect(none).not.toContain("placeholderBits");
+
+      const field = deploy([{ name: "inner", ty: "Inner", shape: { kind: "struct", name: "Inner", fields: [{ name: "tag", shape: bits64 }] } }]);
+      expect(field).toContain('Storage { inner: { tag: placeholderBits("0000000000000000".hexToSlice()) } }');
+      expect(field).toContain(bitsHelper);
+      expect(field).not.toContain("placeholderBitsCell");
+
+      const cell = deploy([{ name: "digest", ty: "Cell<bits64>", shape: { kind: "cell", inner: bits64 } }]);
+      expect(cell).toContain('Storage { digest: placeholderBitsCell("0000000000000000".hexToSlice()) }');
+      expect(cell).toContain(cellHelper);
+      expect(cell).not.toContain("placeholderBits<");
+
+      const both = deploy([
+        { name: "digest", ty: "Cell<bits64>", shape: { kind: "cell", inner: bits64 } },
+        { name: "tag", ty: "bits64", shape: bits64 },
+      ]);
+      expect(both).toContain(`${bitsHelper}${cellHelper}\n// Best-effort deploy`);
+      expect(both).not.toMatch(/ as bits\d/);
+
+      // A stub calls no helper, whatever was built before the field that can't be.
+      const stub = deploy([
+        { name: "tag", ty: "bits64", shape: bits64 },
+        { name: "cb", ty: "callable", shape: { kind: "other", ty: "callable" } },
+      ]);
+      expect(stub).toContain("TODO: deploy Dial");
+      expect(stub).not.toContain("placeholderBits");
+    });
+
     it.each<[string, Shape]>([
       ["bits that are not whole hex digits", { kind: "other", ty: "bits7" }],
       ["zero bits", { kind: "other", ty: "bits0" }],
       ["more bits than a cell holds", { kind: "other", ty: "bits1024" }],
+      ["a cell of bits that are not whole hex digits", { kind: "cell", inner: { kind: "other", ty: "bits7" } }],
       ["an array", { kind: "other", ty: "array<uint32>" }],
       ["a cell of an enum", { kind: "cell", inner: { kind: "enum", name: "Mode", member: "Idle" } }],
       ["a cell of an alias the model can't name in source", { kind: "cell", inner: { kind: "other", ty: "map<uint32, cell>" } }],

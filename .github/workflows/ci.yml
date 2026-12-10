@@ -114,13 +114,16 @@ jobs:
           grep -F 'storeUint(0xde, 8)' tests/adversarial.test.tolk
           grep -F 'storeUint(0xbaddc0de, 32)' tests/adversarial.test.tolk
 
-      # Nested struct, enum, bits256, Cell<T> and string fields, with the enum and
-      # the struct in the cell imported from the files that declare them.
+      # Nested struct, enum, bits256, Cell<T>, string, bytes8 and Cell<bytes32>
+      # fields, with the enum and the struct in the cell imported from the files
+      # that declare them, and the bits and bytes built through the two helpers.
       - name: Check the synthesized dial deploy
         working-directory: e2e/dial
         run: |
-          grep -F 'mode: Mode.Idle, limits: { min: 0, max: 0 }, key: ("' tests/adversarial.test.tolk
-          grep -F '".hexToSlice() as bits256), packed: Limits { min: 0, max: 0 }.toCell(), label: "" }' tests/adversarial.test.tolk
+          grep -F 'mode: Mode.Idle, limits: { min: 0, max: 0 }, key: placeholderBits("' tests/adversarial.test.tolk
+          grep -F '".hexToSlice()), packed: Limits { min: 0, max: 0 }.toCell(), label: "", tag: placeholderBits("0000000000000000".hexToSlice()), digest: placeholderBitsCell("' tests/adversarial.test.tolk
+          grep -Fx 'fun placeholderBits<T>(zeros: slice): T { return zeros as T; }' tests/adversarial.test.tolk
+          grep -Fx 'fun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }' tests/adversarial.test.tolk
           grep -Fx 'import "../contracts/limits"' tests/adversarial.test.tolk
           grep -Fx 'import "../contracts/mode"' tests/adversarial.test.tolk
 

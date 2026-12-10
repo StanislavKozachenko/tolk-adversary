@@ -15,6 +15,8 @@ struct Storage {
     key: bits256
     packed: Cell<Limits>
     label: string
+    tag: bytes8
+    digest: Cell<bytes32>
 }
 
 fun Storage.load(): Storage {
