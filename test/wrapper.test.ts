@@ -132,6 +132,43 @@ describe("cli: locating the wrapper", () => {
     expect(src).toContain('import "../wrappers/Mini.gen"');
   });
 
+  describe("without the storage import", () => {
+    function fail(argv: string[]): string {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      expect(main(["generate", ...argv])).toBe(1);
+      expect(write).not.toHaveBeenCalled();
+      return error.mock.calls.map((c) => String(c[0])).join("\n");
+    }
+
+    it("says the wrapper is missing, and what creates it", () => {
+      const dir = project("no-wrapper", []);
+      const err = fail([abiFile(dir, "Mini.json"), "--project", dir]);
+      expect(err).toBe(
+        `error: no wrapper at ${dir}/wrappers/Mini.gen.tolk; create it with \`acton wrapper\`, point --project at the Acton project, or pass --storage-module`,
+      );
+    });
+
+    it("says so for a project directory that does not exist", () => {
+      const dir = join(root, "nowhere");
+      expect(fail([abiFile(root, "Mini.json"), "--project", dir])).toContain(`error: no wrapper at ${dir}/wrappers/Mini.gen.tolk;`);
+    });
+
+    it("says the import is not in a wrapper that exists", () => {
+      const dir = project("no-comment", ["Mini"]);
+      writeFileSync(join(dir, "wrappers", "Mini.gen.tolk"), "struct Mini {}\n");
+      expect(fail([abiFile(dir, "Mini.json"), "--project", dir])).toBe(
+        `error: could not find the storage import in ${dir}/wrappers/Mini.gen.tolk; pass --storage-module`,
+      );
+    });
+
+    it("does not look for a wrapper outside wrappers/", () => {
+      const dir = project("outside", []);
+      const abi = abiFile(dir, "exported.json", (a) => (a.contract_name = "../secret"));
+      expect(fail([abi, "--project", dir])).toContain("error: could not find the storage import in ");
+    });
+  });
+
   it("needs no storage import for a contract without storage", () => {
     const dir = project("bare", []);
     const src = generate([abiFile(dir, "Mini.json", (abi) => (abi.storage = {})), "--project", dir]);

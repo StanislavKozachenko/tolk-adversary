@@ -93,7 +93,8 @@ npx tolk-adversary generate path/to/Contract.json --project . --out tests/advers
 
 `generate` reads the project's Acton-generated wrapper (`wrappers/<Contract>.gen.tolk`)
 to learn the storage struct and its import, so run it from (or point `--project`
-at) the Acton project the ABI came from. The wrapper is looked up by the ABI's
+at) the Acton project the ABI came from, after `acton wrapper <Contract>` (or
+`acton wrapper --all`) has written the wrapper. The wrapper is looked up by the ABI's
 file name — `acton build` names the ABI and `acton wrapper` names the wrapper
 after the contract ID in `Acton.toml` — and then by the contract's own name.
 The generated file expects to sit one directory below the project root, next
