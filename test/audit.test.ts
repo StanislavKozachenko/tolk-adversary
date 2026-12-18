@@ -104,7 +104,7 @@ describe("type kinds", () => {
   it("prints the lisp lists and tensors of a real ABI (Elector)", () => {
     const contract = loadFixture("Elector");
     const summary = formatSummary(contract);
-    expect(summary).toContain("[internal] 0x00000000/1 FallbackMessage");
+    expect(summary).toContain("[internal] 0x0/1 FallbackMessage");
     expect(summary).not.toMatch(/: (lispListOf|tensor|shapedTuple|varuintN|varintN)$/m);
   });
 });

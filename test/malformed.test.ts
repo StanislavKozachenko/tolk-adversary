@@ -108,7 +108,7 @@ describe("malformed ABIs", () => {
       const { src, summary } = run((abi) => {
         (abi.declarations[1] as Record<string, unknown>)["prefix"] = { prefix_num: 2 ** 40 + 1, prefix_len: 48 };
       });
-      expect(summary).toContain("0x10000000001/48 Ping");
+      expect(summary).toContain("0x010000000001/48 Ping");
       expect(src).toContain("beginCell().storeUint(0x10000000001, 48).endCell()");
     });
 
