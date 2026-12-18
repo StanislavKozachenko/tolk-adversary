@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
+import { generateAdversarialTests } from "../src/generate";
 import { formatSummary, resolveContract, type Contract } from "../src/model";
 import { fieldsOf, miniAbi, resolveAbiObject } from "./helpers";
 
@@ -187,6 +188,81 @@ describe("resolver", () => {
       // A struct that is not generic has none.
       ping: undefined,
     });
+  });
+
+  // The entries acton 1.2.0 writes for `struct Box<T> { item: T }`,
+  // `type Boxed<T> = Box<T>`, `type Maybe<T> = T?` and `type Id = uint32`.
+  it("resolves an instantiation of a generic alias to its own target, not the declaration's", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "genericT", name_t: "T" }, // 3
+      { kind: "StructRef", struct_name: "Box", type_args_ty_idx: [3] }, // 4: Box<T>, the declaration
+      { kind: "AliasRef", alias_name: "Boxed", type_args_ty_idx: [3] }, // 5: Boxed<T>, the declaration
+      { kind: "AliasRef", alias_name: "Boxed", type_args_ty_idx: [0] }, // 6: Boxed<uint32>
+      { kind: "StructRef", struct_name: "Box", type_args_ty_idx: [0] }, // 7: Box<uint32>
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [3] }, // 8: Maybe<T>, the declaration
+      { kind: "nullable", inner_ty_idx: 3 }, // 9: T?
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [0] }, // 10: Maybe<uint32>
+      { kind: "nullable", inner_ty_idx: 0 }, // 11: uint32?
+      { kind: "cellOf", inner_ty_idx: 6 }, // 12: Cell<Boxed<uint32>>
+      { kind: "AliasRef", alias_name: "Id" }, // 13
+    );
+    abi.declarations.push(
+      { kind: "struct", name: "Box", ty_idx: 4, type_params: ["T"], fields: [{ name: "item", ty_idx: 3 }] },
+      { kind: "alias", name: "Boxed", ty_idx: 5, target_ty_idx: 4, type_params: ["T"] },
+      { kind: "alias", name: "Maybe", ty_idx: 8, target_ty_idx: 9, type_params: ["T"] },
+      { kind: "alias", name: "Id", ty_idx: 13, target_ty_idx: 0 },
+    );
+    abi.struct_instantiations = [{ ty_idx: 7, struct_name: "Box<uint32>", monomorphic_fields_ty_idx: [0] }];
+    abi.alias_instantiations = [
+      { ty_idx: 6, alias_name: "Boxed<uint32>", monomorphic_target_ty_idx: 7 },
+      { ty_idx: 10, alias_name: "Maybe<uint32>", monomorphic_target_ty_idx: 11 },
+    ];
+    fieldsOf(abi, 0).push(
+      { name: "boxed", ty_idx: 6 },
+      { name: "maybe", ty_idx: 10 },
+      { name: "packed", ty_idx: 12 },
+      { name: "plain", ty_idx: 13 },
+    );
+    // A message field goes through the same lookup.
+    fieldsOf(abi, 1).push({ name: "boxed", ty_idx: 6 });
+
+    const uint32Arg = { name: "uint32", declared: false, args: [] };
+    const box = { kind: "struct", name: "Box", fields: [{ name: "item", shape: { kind: "other", ty: "uint32" } }], typeArgs: [uint32Arg] };
+    const contract = resolveAbiObject(abi);
+    expect(Object.fromEntries(contract.storage.fields.map((f) => [f.name, f.shape]))).toEqual({
+      id: { kind: "other", ty: "uint32" },
+      boxed: box,
+      maybe: { kind: "other", ty: "uint32?" },
+      packed: { kind: "cell", inner: box },
+      plain: { kind: "other", ty: "uint32" },
+    });
+    const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
+    expect(src).toContain(
+      "Mini.fromStorage(Storage { id: 0, boxed: { item: 0 }, maybe: null, packed: Box<uint32> { item: 0 }.toCell(), plain: 0 });",
+    );
+  });
+
+  it("falls back to the declaration of a generic alias when the instantiation is not listed or is damaged", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "genericT", name_t: "T" }, // 3
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [3] }, // 4: the declaration
+      { kind: "nullable", inner_ty_idx: 3 }, // 5: T?
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [0] }, // 6: Maybe<uint32>
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [0] }, // 7: points at itself below
+    );
+    abi.declarations.push({ kind: "alias", name: "Maybe", ty_idx: 4, target_ty_idx: 5, type_params: ["T"] });
+    abi.alias_instantiations = [
+      { ty_idx: 6, monomorphic_target_ty_idx: "11" },
+      { ty_idx: 7, monomorphic_target_ty_idx: 7 },
+    ];
+    fieldsOf(abi, 0).push({ name: "maybe", ty_idx: 6 }, { name: "loop", ty_idx: 7 });
+    expect(resolveAbiObject(abi).storage.fields.map((f) => f.shape)).toEqual([
+      { kind: "other", ty: "uint32" },
+      { kind: "other", ty: "T?" },
+      { kind: "other", ty: "Maybe" },
+    ]);
   });
 
   it("prints the deployment storage in the summary", () => {

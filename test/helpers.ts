@@ -30,6 +30,8 @@ export interface MiniAbi {
   contract_name: string;
   unique_types: unknown[];
   declarations: Json[];
+  struct_instantiations?: Json[];
+  alias_instantiations?: Json[];
   incoming_messages: Json[];
   incoming_external: Json[];
   storage: Json;

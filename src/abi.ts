@@ -35,6 +35,7 @@ export interface Abi {
   uniqueTypes: JsonObject[];
   declarations: JsonObject[];
   structInstantiations: JsonObject[];
+  aliasInstantiations: JsonObject[];
   incomingMessages: BodyRef[];
   incomingExternal: BodyRef[];
   getMethods: GetMethod[];
@@ -80,6 +81,7 @@ export function loadAbi(path: string): Abi {
     uniqueTypes: asTypeTable(o["unique_types"]),
     declarations: asObjectArray(o["declarations"]),
     structInstantiations: asObjectArray(o["struct_instantiations"]),
+    aliasInstantiations: asObjectArray(o["alias_instantiations"]),
     incomingMessages: asBodyRefs(o["incoming_messages"]),
     incomingExternal: asBodyRefs(o["incoming_external"]),
     getMethods: asGetMethods(o["get_methods"]),

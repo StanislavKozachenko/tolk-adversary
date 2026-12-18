@@ -18,6 +18,7 @@ struct Storage {
     tag: bytes8
     digest: Cell<bytes32>
     boxed: Cell<Box<Limits>>
+    shelf: Shelf<Limits>
 }
 
 fun Storage.load(): Storage {
