@@ -601,6 +601,13 @@ class Resolver {
     return name;
   }
 
+  /** `<A, B>` for an instantiation of a generic struct or alias, nothing for any other entry. */
+  private typeArgsStr(e: JsonObject): string {
+    const args = getArray(e, "type_args_ty_idx");
+    if (args === undefined || args.length === 0) return "";
+    return `<${args.map((a) => this.typeStr(typeof a === "number" ? a : -1)).join(", ")}>`;
+  }
+
   private typeName(ty: number): string {
     const e = this.ut(ty);
     if (e === undefined) return `<oob ${ty}>`;
@@ -640,9 +647,9 @@ class Resolver {
       case "mapKV":
         return `map<${inner("key_ty_idx")}, ${inner("value_ty_idx")}>`;
       case "StructRef":
-        return getStr(e, "struct_name") ?? "struct";
+        return (getStr(e, "struct_name") ?? "struct") + this.typeArgsStr(e);
       case "AliasRef":
-        return getStr(e, "alias_name") ?? "alias";
+        return (getStr(e, "alias_name") ?? "alias") + this.typeArgsStr(e);
       case "EnumRef":
         return getStr(e, "enum_name") ?? "enum";
       case "genericT":

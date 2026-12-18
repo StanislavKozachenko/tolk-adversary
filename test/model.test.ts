@@ -261,8 +261,52 @@ describe("resolver", () => {
     expect(resolveAbiObject(abi).storage.fields.map((f) => f.shape)).toEqual([
       { kind: "other", ty: "uint32" },
       { kind: "other", ty: "T?" },
-      { kind: "other", ty: "Maybe" },
+      { kind: "other", ty: "Maybe<uint32>" },
     ]);
+  });
+
+  it("names a generic struct or alias with its type arguments", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "genericT", name_t: "T" }, // 3
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [3, 3] }, // 4: the declaration
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [0, 2] }, // 5: Pair<uint32, Ping>
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [5, 0] }, // 6: Pair<Pair<uint32, Ping>, uint32>
+      { kind: "cellOf", inner_ty_idx: 6 }, // 7
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [0] }, // 8: Maybe<uint32>
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [] }, // 9: no arguments
+      { kind: "StructRef", struct_name: "Pair", type_args_ty_idx: [10, "x"] }, // 10: names itself, and a bad index
+    );
+    abi.declarations.push({
+      kind: "struct",
+      name: "Pair",
+      ty_idx: 4,
+      type_params: ["A", "B"],
+      fields: [{ name: "a", ty_idx: 3 }, { name: "b", ty_idx: 3 }],
+    });
+    fieldsOf(abi, 0).push(
+      { name: "pair", ty_idx: 5 },
+      { name: "packed", ty_idx: 7 },
+      { name: "maybe", ty_idx: 8 },
+      { name: "bare", ty_idx: 9 },
+      { name: "loop", ty_idx: 10 },
+    );
+    fieldsOf(abi, 1).push({ name: "pair", ty_idx: 5 });
+
+    const contract = resolveAbiObject(abi);
+    expect(contract.storage.fields.map((f) => `${f.name}: ${f.ty}`)).toEqual([
+      "id: uint32",
+      "pair: Pair<uint32, Ping>",
+      "packed: Cell<Pair<Pair<uint32, Ping>, uint32>>",
+      "maybe: Maybe<uint32>",
+      "bare: Pair",
+      "loop: Pair<<recursive>, <oob -1>>",
+    ]);
+    const summary = formatSummary(contract);
+    expect(summary).toContain("      - pair: Pair<uint32, Ping>");
+    expect(summary).toContain("  - packed: Cell<Pair<Pair<uint32, Ping>, uint32>>");
+    // The message is still called by its declared name.
+    expect(contract.messages.map((m) => m.name)).toEqual(["Ping"]);
   });
 
   it("prints the deployment storage in the summary", () => {
