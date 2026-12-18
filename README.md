@@ -118,9 +118,10 @@ from the storage schema (placeholder values; a generated keypair's public key fo
 signature contracts). Nested structs are filled in field by field, enums with
 their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
 `bytesN` with zero bits (through a one-line generic helper written into the
-file, since the ABI does not tell the two apart), and aliases (generic ones
-included) with a placeholder
-of the type behind them. Types the deploy has to name (an enum, the struct
+file, since the ABI does not tell the two apart; Tolk 1.5 has no built-in
+`bytesN`, and one declared there as `type bytes8 = bits64` is an alias like any
+other), and aliases (generic ones included) with a placeholder of the type
+behind them. Types the deploy has to name (an enum, the struct
 inside a `Cell<…>` and, when that struct is generic, its type arguments) are
 imported from the project file that declares them. When a storage field can't be
 synthesized, `deployTarget()` degrades to a `// TODO` stub that fails its tests
@@ -184,8 +185,10 @@ those were verified on the Telegram wallet (`WalletTg`).
 
 `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`. CI also runs an
 e2e job that generates tests for the vendored Acton projects under `e2e/` and
-runs them under `acton test`: `e2e/counter` (32-bit opcodes, an owner address in
-storage) and `e2e/dial` (8-bit opcodes, one storage field of each synthesized kind).
+runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
+`e2e/counter` (32-bit opcodes, an owner address in storage) and `e2e/dial`
+(8-bit opcodes, one storage field of each synthesized kind). The corpus job
+runs under acton 1.2.0, which is what acton-contracts is written for.
 Changes that touch only docs skip the test and e2e jobs. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
