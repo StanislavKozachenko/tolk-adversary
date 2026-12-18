@@ -150,17 +150,18 @@ jobs:
           test "$(grep -cF 'expect(res).toHaveTx({ success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
 
       # Nested struct, enum, bits256, Cell<T>, string, bytes8, Cell<bytes32>,
-      # Cell<Box<Limits>> and Shelf<Limits> (a generic alias of Box<T>) fields,
-      # with the enum and the struct in the cell imported from the files that
-      # declare them, the bits and bytes built through the two helpers, the
-      # generic struct written with its type argument and the alias as the
-      # struct it stands for.
+      # Cell<Box<Span?>> (Span is an alias of Limits) and Shelf<Limits> (a
+      # generic alias of Box<T>) fields, with the enum and the struct in the
+      # cell imported from the files that declare them, the bits and bytes
+      # built through the two helpers, the generic struct written with its type
+      # argument (the alias in it as its target, the nullable as `?`) and the
+      # generic alias as the struct it stands for.
       - name: Check the synthesized dial deploy
         working-directory: e2e/dial
         run: |
           grep -F 'mode: Mode.Idle, limits: { min: 0, max: 0 }, key: placeholderBits("' tests/adversarial.test.tolk
           grep -F '".hexToSlice()), packed: Limits { min: 0, max: 0 }.toCell(), label: "", tag: placeholderBits("0000000000000000".hexToSlice()), digest: placeholderBitsCell("' tests/adversarial.test.tolk
-          grep -F '".hexToSlice()), boxed: Box<Limits> { item: { min: 0, max: 0 } }.toCell(), shelf: { item: { min: 0, max: 0 } } }' tests/adversarial.test.tolk
+          grep -F '".hexToSlice()), boxed: Box<Limits?> { item: null }.toCell(), shelf: { item: { min: 0, max: 0 } } }' tests/adversarial.test.tolk
           grep -Fx 'fun placeholderBits<T>(zeros: slice): T { return zeros as T; }' tests/adversarial.test.tolk
           grep -Fx 'fun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }' tests/adversarial.test.tolk
           grep -Fx 'import "../contracts/limits"' tests/adversarial.test.tolk

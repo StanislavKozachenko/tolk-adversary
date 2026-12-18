@@ -8,3 +8,5 @@ struct Box<T> {
 }
 
 type Shelf<T> = Box<T>
+
+type Span = Limits
