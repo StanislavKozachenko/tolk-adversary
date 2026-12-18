@@ -10,6 +10,26 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.4.0] - 2026-12-18
+
+### Breaking
+
+- assert the cell underflow in truncated-body tests (#75)
+
+### Added
+
+- write alias and nullable type arguments of a generic struct in a cell (#81)
+
+### Fixed
+
+- leave a cell of an alias with its own serializer unbuilt (#77)
+
+### Changed
+
+- cut the duration off an e2e result line whatever its unit (#79)
+
+---
+
 ## [0.3.2] - 2026-12-18
 
 ### Fixed
