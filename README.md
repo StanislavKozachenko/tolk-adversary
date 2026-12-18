@@ -118,7 +118,8 @@ from the storage schema (placeholder values; a generated keypair's public key fo
 signature contracts). Nested structs are filled in field by field, enums with
 their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
 `bytesN` with zero bits (through a one-line generic helper written into the
-file, since the ABI does not tell the two apart), and aliases with a placeholder
+file, since the ABI does not tell the two apart), and aliases (generic ones
+included) with a placeholder
 of the type behind them. Types the deploy has to name (an enum, the struct
 inside a `Cell<…>` and, when that struct is generic, its type arguments) are
 imported from the project file that declares them. When a storage field can't be

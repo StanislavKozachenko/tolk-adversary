@@ -6,3 +6,5 @@ struct Limits {
 struct Box<T> {
     item: T
 }
+
+type Shelf<T> = Box<T>

@@ -204,6 +204,8 @@ export function formatSummary(c: Contract): string {
 class Resolver {
   private readonly declByName = new Map<string, JsonObject>();
   private readonly structInst = new Map<number, JsonObject>();
+  /** `ty_idx` of an instantiation of a generic alias to the `ty_idx` it stands for. */
+  private readonly aliasInst = new Map<number, number>();
   private readonly seqnoByType = new Map<number, boolean>();
   private readonly nameByType = new Map<number, string>();
   /** Nodes left for the storage shape; see {@link shape}. */
@@ -218,6 +220,11 @@ class Resolver {
       const idx = getNum(s, "ty_idx");
       if (idx !== undefined) this.structInst.set(idx, s);
     }
+    for (const a of abi.aliasInstantiations) {
+      const idx = getNum(a, "ty_idx");
+      const target = getNum(a, "monomorphic_target_ty_idx");
+      if (idx !== undefined && target !== undefined) this.aliasInst.set(idx, target);
+    }
   }
 
   private ut(ty: number): JsonObject | undefined {
@@ -228,12 +235,17 @@ class Resolver {
     return getStr(this.ut(ty), "kind") ?? "?";
   }
 
-  /** Follow `AliasRef` entries to their underlying type. */
+  /**
+   * Follow `AliasRef` entries to their underlying type. An instantiation of a
+   * generic alias (`Boxed<Limits>`) has a target of its own; the declaration's
+   * target is the generic one (`Box<T>`).
+   */
   private resolveAlias(ty: number): number {
     for (let i = 0; i < 16; i++) {
       if (this.kind(ty) !== "AliasRef") break;
       const name = getStr(this.ut(ty), "alias_name");
-      const target = name === undefined ? undefined : getNum(this.declByName.get(name), "target_ty_idx");
+      const target =
+        this.aliasInst.get(ty) ?? (name === undefined ? undefined : getNum(this.declByName.get(name), "target_ty_idx"));
       if (target === undefined) break;
       ty = target;
     }
