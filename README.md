@@ -199,6 +199,9 @@ those were verified on the Telegram wallet (`WalletTg`).
   of a generic struct when a type argument is something other than an integer,
   `coins`, `bool`, `address`, `cell`, `string`, a struct, an enum or a `Cell` of
   these (a `bitsN` / `bytesN`, an alias, a nullable, a map).
+- A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`
+  also falls back to the `// TODO` deploy: a cell built from the alias's target
+  type would compile, but with another layout than the contract's.
 - The files declaring the types a deploy names are searched for under
   `--project` (not in `tests/`, `wrappers/`, `build/` or hidden directories). A
   type that is not found is left without an import, and the compiler says which
