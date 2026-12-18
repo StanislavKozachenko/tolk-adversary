@@ -10,6 +10,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.3.2] - 2026-12-18
+
+### Fixed
+
+- report a missing wrapper file as missing (#73)
+- print an opcode with the digits of its own length (#71)
+- name a generic struct or alias with its type arguments (#69)
+- resolve an instantiation of a generic alias to its own target (#65)
+
+### Changed
+
+- run the e2e projects under acton 1.2.1 as well (#67)
+
+---
+
 ## [0.3.1] - 2026-12-10
 
 ### Fixed
