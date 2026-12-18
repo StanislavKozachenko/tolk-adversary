@@ -69,11 +69,18 @@ jobs:
       - run: npm run build
 
   e2e:
-    name: e2e (acton)
+    name: e2e (acton ${{ matrix.acton }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.2.0 bundles Tolk 1.4, 1.2.1 Tolk 1.5
+        acton: ['1.2.0', '1.2.1']
+    env:
+      ACTON: ${{ matrix.acton }}
     steps:
       - uses: actions/checkout@v7
 
@@ -85,15 +92,27 @@ jobs:
       - run: npm ci
       - run: npm run build
 
-      - name: Install acton 1.2.0
+      - name: Install acton ${{ matrix.acton }}
         run: |
-          base=https://github.com/ton-blockchain/acton/releases/download/v1.2.0
+          base="https://github.com/ton-blockchain/acton/releases/download/v$ACTON"
           curl -fsSLO "$base/acton-x86_64-unknown-linux-gnu.tar.gz"
           curl -fsSLO "$base/acton-x86_64-unknown-linux-gnu.tar.gz.sha256"
           sha256sum -c acton-x86_64-unknown-linux-gnu.tar.gz.sha256
           mkdir -p "$HOME/acton"
           tar -xzf acton-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/acton"
           echo "$HOME/acton" >> "$GITHUB_PATH"
+
+      # The vendored projects are written for acton 1.2.0. Acton refuses a
+      # project pinned to another version, and Tolk 1.5 has no built-in bytesN:
+      # a contract that wants them declares them as aliases of bitsN, which is
+      # how they then reach the ABI.
+      - name: Port the projects to acton ${{ matrix.acton }}
+        if: matrix.acton != '1.2.0'
+        run: |
+          sed -i "s/^acton = \"1.2.0\"$/acton = \"$ACTON\"/" e2e/counter/Acton.toml e2e/dial/Acton.toml
+          grep -Fx "acton = \"$ACTON\"" e2e/counter/Acton.toml
+          grep -Fx "acton = \"$ACTON\"" e2e/dial/Acton.toml
+          printf '\ntype bytes8 = bits64\ntype bytes32 = bits256\n' >> e2e/dial/contracts/limits.tolk
 
       # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind
       - name: Generate adversarial tests and run them under acton
