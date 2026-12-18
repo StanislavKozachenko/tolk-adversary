@@ -60,7 +60,10 @@ get fun `test adversarial: rejects a truncated InitOrderRequest body`() {
     val (target, from) = deployTarget();
     val body = beginCell().storeUint(0x9c73fba2, 32).endCell();
     val res = target.sendAny(from, body, { value: 100000000 });
-    expect(res).toHaveTx({ success: false }); // cell underflow (exit 9)
+    // Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract
+    // rejected the message before reading its fields (a sender or state check, for example). Make
+    // deployTarget() and the sender pass that check, or assert the code the contract answers with.
+    expect(res).toHaveTx({ success: false, exitCode: 9 });
 }
 ```
 
@@ -108,7 +111,7 @@ From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 | Family | What it sends | Applies to |
 | --- | --- | --- |
 | Unknown opcode | an opcode no message uses | every contract |
-| Truncated body | opcode only, fields missing | every message with fields |
+| Truncated body | opcode only, fields missing; must fail with a cell underflow (exit code 9) | every message with fields |
 | Wrong seqno | a signed request with a stale seqno | replay-protected contracts |
 | Expired | a signed request with `validUntil` in the past | replay-protected contracts |
 | Wrong subwallet id | a signed request with a mismatched subwallet id | replay-protected contracts |
@@ -137,27 +140,46 @@ gate.
 
 CI generates the tests for every contract of
 [ton-blockchain/acton-contracts](https://github.com/ton-blockchain/acton-contracts)
-and runs them under `acton test`. All 16 files compile; passing tests out of
-generated ones:
+and runs them under `acton test`. All 16 files compile. As generated, 28 of the
+73 tests pass:
 
 | Contract | Passing | Why the rest fail |
 | --- | --- | --- |
-| Counter, JettonMinter, JettonWallet, NotcoinMinter, NotcoinWallet, NftCollection, Order | all (2, 9, 4, 9, 4, 5, 3) | |
-| DnsItem, NftItem | 6/7, 2/3 | the unknown opcode is rejected, but by the sender check that runs first (exit 405), not with `0xFFFF` |
-| Elector, Multisig | 8/9, 3/4 | accept an unknown opcode as a plain transfer |
+| Counter | 2/2 | |
+| Elector | 8/9 | accepts an unknown opcode as a plain transfer |
+| JettonMinter, NotcoinMinter | 3/9, 3/9 | six truncated bodies each stop at the admin check, which runs before the fields are read. The exit code is 7 because the placeholder admin is `null` and the check compares the sender with `adminAddress!`; with an admin that is not the sender it is 73 |
+| JettonWallet, NotcoinWallet | 3/4, 3/4 | a truncated `AskToBurn` stops at the owner check (exit 73) |
+| NftCollection | 2/5 | three truncated bodies stop at the admin check (exit 401) |
+| Multisig | 2/4 | accepts an unknown opcode as a plain transfer; a truncated `ExecuteInternalRequest` stops at the sender check (exit 101) |
+| Order | 1/3 | both truncated bodies stop at the sender checks (exit 104 and 106) |
+| DnsItem, NftItem | 0/7, 0/3 | every message, the unknown opcode included, stops at the sender check that runs first (exit 405) |
 | DnsCollection | 1/2 | `FillUp` succeeds without its `queryId`, which the handler never reads |
 | HighloadWalletV3, WalletV5, RootDns | 0/2, 0/4, 0/1 | ignore every message they cannot authenticate or do not know, by design |
 | Config | 0/5 | the deploy itself aborts with exit code 7: `ConfigDict`, a `map<int32, cell>` with its own serializer, stores the dictionary root as a reference, and the placeholder `[]` (an empty map) has none |
 
+Most of the failures are truncated-body tests. Such a test asserts exit code 9,
+the cell underflow of reading a field that is not there, and of the 56 generated
+for this corpus 20 pass. Another 28 are rejected, but earlier and for another
+reason: the contract checks who sent the message before it reads the fields, and
+the deployer the tests send from is not the owner or admin the placeholder
+storage names. Up to 0.3.2 these tests only asserted that the message failed, so
+those 28 passed without saying anything about the truncated body. The remaining
+8 fail either way: the message is accepted, or the deploy does not go through.
+
 So a generated test that fails is something to read, not necessarily something
 to fix: the contract takes input it could refuse, it refuses it for a reason the
 ABI does not show, or, as with Config, a placeholder is not a value the storage
-can be built from. `acton test --backtrace full` shows which: there the exit
-comes from `ConfigDict.packToBuilder`, called by `deployTarget()`, before
-anything is sent. Delete or adjust the tests that do not apply, and replace the
-placeholders the contract cannot start from. (For Config that is not the end of
-it: with one entry put into `config` by hand the deploy goes through, and the
-five tests then fail because the contract does not fail on their messages.)
+can be built from. For a truncated body rejected by a sender check there are two
+ways on: give `deployTarget()` a storage whose owner is the sender (and send
+from that address), so that the message gets as far as its fields, or assert the
+code the contract answers with if that check is what the test should pin down.
+`acton test` prints the exit code of the failing transaction, and
+`acton test --backtrace full` where it was thrown: for Config the exit comes
+from `ConfigDict.packToBuilder`, called by `deployTarget()`, before anything is
+sent. Delete or adjust the tests that do not apply, and replace the placeholders
+the contract cannot start from. (For Config that is not the end of it: with one
+entry put into `config` by hand the deploy goes through, and the five tests then
+fail because the contract does not fail on their messages.)
 
 No contract in this corpus exercises the signature and replay-header families;
 those were verified on the Telegram wallet (`WalletTg`).
@@ -188,8 +210,10 @@ those were verified on the Telegram wallet (`WalletTg`).
 e2e job that generates tests for the vendored Acton projects under `e2e/` and
 runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
 `e2e/counter` (32-bit opcodes, an owner address in storage) and `e2e/dial`
-(8-bit opcodes, one storage field of each synthesized kind). The corpus job
-runs under acton 1.2.0, which is what acton-contracts is written for.
+(8-bit opcodes, one storage field of each synthesized kind). Each project's
+`expected.txt` lists which generated tests pass: the counter's two truncated
+bodies do not, they stop at its owner check. The corpus job runs under acton
+1.2.0, which is what acton-contracts is written for.
 Changes that touch only docs skip the test and e2e jobs. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 

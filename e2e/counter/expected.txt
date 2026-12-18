@@ -1,0 +1,3 @@
+✓ adversarial: rejects an unknown opcode
+✗ adversarial: rejects a truncated IncreaseCounter body
+✗ adversarial: rejects a truncated DecreaseCounter body
