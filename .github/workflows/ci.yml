@@ -114,15 +114,28 @@ jobs:
           grep -Fx "acton = \"$ACTON\"" e2e/dial/Acton.toml
           printf '\ntype bytes8 = bits64\ntype bytes32 = bits256\n' >> e2e/dial/contracts/limits.tolk
 
-      # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind
+      # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind.
+      # Not every generated test passes as generated, so the result of each test
+      # is compared with the project's expected.txt instead of the exit status;
+      # a file that does not compile has no results and fails the comparison.
       - name: Generate adversarial tests and run them under acton
         run: |
           for project in counter:Counter dial:Dial; do
             cd "$GITHUB_WORKSPACE/e2e/${project%%:*}"
             acton build --output-abi build/abi --color never
             node ../../dist/cli.js generate "build/abi/${project##*:}.json" --project . --out tests/adversarial.test.tolk
-            acton test tests/adversarial.test.tolk --color never
+            acton test tests/adversarial.test.tolk --color never | tee build/test.log || true
+            grep -E '^  (✓|✗) ' build/test.log | sed -E 's/^  //; s/ [0-9.]+(µs|ms|s)$//' | diff -u expected.txt -
           done
+
+      # The counter checks the sender before it reads a message's fields, and the
+      # deployer is not the placeholder owner: both truncated bodies stop there
+      # (exit code 100) and their tests fail, asking for exit code 9.
+      - name: Check why the counter's truncated-body tests fail
+        working-directory: e2e/counter
+        run: |
+          test "$(grep -c 'exit_code=100 aborted' build/test.log)" = 2
+          test "$(grep -cF 'expect(res).toHaveTx({ success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
 
       # The dial project is only worth running if its opcodes went out at 8 bits
       # and the unknown opcode avoided both of its messages.
@@ -132,6 +145,7 @@ jobs:
           grep -F 'storeUint(0xff, 8)' tests/adversarial.test.tolk
           grep -F 'storeUint(0xde, 8)' tests/adversarial.test.tolk
           grep -F 'storeUint(0xbaddc0de, 32)' tests/adversarial.test.tolk
+          test "$(grep -cF 'expect(res).toHaveTx({ success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
 
       # Nested struct, enum, bits256, Cell<T>, string, bytes8, Cell<bytes32>,
       # Cell<Box<Limits>> and Shelf<Limits> (a generic alias of Box<T>) fields,

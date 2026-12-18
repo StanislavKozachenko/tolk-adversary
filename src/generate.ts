@@ -5,7 +5,7 @@
  *   - unknown opcode -> the contract must reject (asserted against the real
  *     "invalid message" error code when the ABI declares one);
  *   - truncated body per message (opcode only, fields missing) -> the contract
- *     must fail (cell underflow).
+ *     must fail with a cell underflow (exit code 9).
  *
  * For signature-gated contracts (the incoming body is a `bits512` signature plus
  * the request, with a public key in storage) the signature is checked before the
@@ -385,11 +385,24 @@ function sameOpcode(a: Message, b: Message): boolean {
   return opcodesOverlap(a.opcode, opcodeLen(a), b.opcode, opcodeLen(b));
 }
 
+/**
+ * Reading a field that is not there is a cell underflow, exit code 9. The code
+ * is asserted because any other failure happens before the fields are read and
+ * says nothing about the truncated body; the comment tells the reader of a
+ * failing test so.
+ */
+const TRUNCATED_ASSERTION = [
+  "// Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract",
+  "// rejected the message before reading its fields (a sender or state check, for example). Make",
+  "// deployTarget() and the sender pass that check, or assert the code the contract answers with.",
+  "expect(res).toHaveTx({ success: false, exitCode: 9 });",
+].join("\n    ");
+
 function truncatedBodyTest(m: Message, ctx: Ctx): string {
   return testBody(
     `rejects a truncated ${m.name} body`,
     `beginCell().${storeOpcode(m)}.endCell()`,
-    "expect(res).toHaveTx({ success: false }); // cell underflow (exit 9)",
+    TRUNCATED_ASSERTION,
     ctx,
     `// opcode only; the ${m.fields.length} field(s) after it are missing`,
   );

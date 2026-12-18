@@ -1,0 +1,3 @@
+✓ adversarial: rejects an unknown opcode
+✓ adversarial: rejects a truncated SetValue body
+✓ adversarial: rejects a truncated AddValue body

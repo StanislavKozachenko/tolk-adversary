@@ -41,6 +41,24 @@ describe("generate", () => {
     expect(src).not.toContain("truncated TopUpTons");
   });
 
+  it("asserts the cell underflow in a truncated-body test and says what another exit code means", () => {
+    const src = gen("JettonMinter");
+    const test = src.split("\n\n").find((block) => block.includes("rejects a truncated MintNewJettons body"));
+    expect(test?.split("\n").slice(-6)).toEqual([
+      "    val res = target.sendAny(from, body, { value: 100000000 });",
+      "    // Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract",
+      "    // rejected the message before reading its fields (a sender or state check, for example). Make",
+      "    // deployTarget() and the sender pass that check, or assert the code the contract answers with.",
+      "    expect(res).toHaveTx({ success: false, exitCode: 9 });",
+      "}",
+    ]);
+    // Every truncated-body test asserts the code; none is left asserting a bare failure.
+    const truncated = src.split("\n\n").filter((block) => block.includes("rejects a truncated"));
+    expect(truncated.length).toBeGreaterThan(1);
+    expect(truncated.every((block) => block.includes("exitCode: 9 });"))).toBe(true);
+    expect(src).not.toContain("toHaveTx({ success: false });");
+  });
+
   it("signs crafted requests and stores a keypair public key for signature-gated contracts (WalletTg)", () => {
     const src = gen("WalletTg");
     expect(src).toContain('import "@acton/crypto"');
