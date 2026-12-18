@@ -48,6 +48,8 @@ export interface TypeRef {
   name: string;
   declared: boolean;
   args: TypeRef[];
+  /** Set for `T?`. */
+  nullable?: true;
 }
 
 /** What a value of a type is made of, with aliases followed. */
@@ -379,7 +381,10 @@ class Resolver {
   /**
    * A type as source, or null for one this does not know how to write. Among
    * those are `bitsN` (the ABI's entry for `bytesN` too, so the name is not
-   * known), aliases, nullables, maps and unions.
+   * known), maps and unions. An alias is written as the type it stands for,
+   * which the compiler takes for it and lays out the same way, unless it has
+   * its own serializer: then the two are laid out differently, and it is not
+   * written at all.
    */
   private typeRef(ty: number, depth: number): TypeRef | null {
     if (depth > 6) return null;
@@ -410,6 +415,18 @@ class Resolver {
         const name = this.structName(ty);
         const args = this.typeArgs(ty, depth);
         return name === undefined || args === null ? null : { name, declared: true, args: args ?? [] };
+      }
+      case "addressOpt":
+        return { ...builtin("address"), nullable: true };
+      case "nullable": {
+        const inner = this.typeRef(getNum(e, "inner_ty_idx") ?? -1, depth + 1);
+        return inner === null || inner.nullable ? null : { ...inner, nullable: true };
+      }
+      case "AliasRef": {
+        const target = this.resolveAlias(ty);
+        // Not followed to the end (unknown target, a cycle) counts as not known.
+        if (this.hasOwnSerializer(ty) || this.kind(target) === "AliasRef") return null;
+        return this.typeRef(target, depth + 1);
       }
       default:
         return null;

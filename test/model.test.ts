@@ -308,6 +308,64 @@ describe("resolver", () => {
     ]);
   });
 
+  it("writes an alias type argument as its target and a nullable one as such, but not past an alias with its own serializer", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "genericT", name_t: "T" }, // 3
+      { kind: "StructRef", struct_name: "W", type_args_ty_idx: [3] }, // 4: the declaration
+      { kind: "AliasRef", alias_name: "Id" }, // 5: type Id = uint32
+      { kind: "AliasRef", alias_name: "Span" }, // 6: type Span = Ping
+      { kind: "AliasRef", alias_name: "Fancy" }, // 7: type Fancy = uint32, own serializer
+      { kind: "AliasRef", alias_name: "F2" }, // 8: type F2 = Fancy
+      { kind: "AliasRef", alias_name: "Hash" }, // 9: type Hash = bits256
+      { kind: "bitsN", n: 256 }, // 10
+      { kind: "nullable", inner_ty_idx: 0 }, // 11: uint32?
+      { kind: "nullable", inner_ty_idx: 6 }, // 12: Span?
+      { kind: "nullable", inner_ty_idx: 7 }, // 13: Fancy?
+      { kind: "addressOpt" }, // 14
+      { kind: "AliasRef", alias_name: "Gone" }, // 15: no declaration
+      { kind: "AliasRef", alias_name: "Maybe", type_args_ty_idx: [5] }, // 16: Maybe<Id>
+      { kind: "nullable", inner_ty_idx: 5 }, // 17: Id?
+      { kind: "cellOf", inner_ty_idx: 7 }, // 18: Cell<Fancy>
+      { kind: "nullable", inner_ty_idx: 11 }, // 19: a nullable of a nullable
+    );
+    const first = abi.unique_types.length; // 20
+    const args = [5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19];
+    abi.unique_types.push(...args.map((arg) => ({ kind: "StructRef", struct_name: "W", type_args_ty_idx: [arg] })));
+    abi.declarations.push(
+      { kind: "struct", name: "W", ty_idx: 4, type_params: ["T"], fields: [{ name: "v", ty_idx: 3 }] },
+      { kind: "alias", name: "Id", ty_idx: 5, target_ty_idx: 0 },
+      { kind: "alias", name: "Span", ty_idx: 6, target_ty_idx: 2 },
+      { kind: "alias", name: "Fancy", ty_idx: 7, target_ty_idx: 0, custom_pack_unpack: { pack_to_builder: true, unpack_from_slice: true } },
+      { kind: "alias", name: "F2", ty_idx: 8, target_ty_idx: 7 },
+      { kind: "alias", name: "Hash", ty_idx: 9, target_ty_idx: 10 },
+      { kind: "alias", name: "Maybe", ty_idx: 16, target_ty_idx: 3, type_params: ["T"] },
+    );
+    abi.alias_instantiations = [{ ty_idx: 16, alias_name: "Maybe<Id>", monomorphic_target_ty_idx: 17 }];
+    const names = ["id", "span", "fancy", "f2", "hash", "nullable", "nullableSpan", "nullableFancy", "address", "gone", "maybe", "cellOfFancy", "twice"];
+    fieldsOf(abi, 0).push(...names.map((name, i) => ({ name, ty_idx: first + i })));
+
+    const typeArgs = Object.fromEntries(
+      resolveAbiObject(abi).storage.fields.slice(1).map((f) => [f.name, f.shape?.kind === "struct" ? f.shape.typeArgs : "not a struct"]),
+    );
+    const uint32 = { name: "uint32", declared: false, args: [] };
+    expect(typeArgs).toEqual({
+      id: [uint32],
+      span: [{ name: "Ping", declared: true, args: [] }],
+      fancy: null,
+      f2: null,
+      hash: null,
+      nullable: [{ ...uint32, nullable: true }],
+      nullableSpan: [{ name: "Ping", declared: true, args: [], nullable: true }],
+      nullableFancy: null,
+      address: [{ name: "address", declared: false, args: [], nullable: true }],
+      gone: null,
+      maybe: [{ ...uint32, nullable: true }],
+      cellOfFancy: null,
+      twice: null,
+    });
+  });
+
   it("names a generic struct or alias with its type arguments", () => {
     const abi = miniAbi();
     abi.unique_types.push(

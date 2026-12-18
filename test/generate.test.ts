@@ -239,6 +239,24 @@ describe("generate", () => {
         "Storage { boxed: W<uint32> { v: 0 }.toCell(), deep: W<`my pair`<Limits, Cell<Mode>>> { v: 0 }.toCell(), inline: { v: 0 }, unnamed: { v: 0 } }",
       );
 
+      // A nullable argument, also of a generic one, and the import its struct needs.
+      const maybe = (ref: TypeRef): TypeRef => ({ ...ref, nullable: true });
+      const nullable = [
+        { name: "a", ty: "Cell<W>", shape: { kind: "cell", inner: w([maybe(builtin("uint8"))]) } as Shape },
+        { name: "b", ty: "Cell<W>", shape: { kind: "cell", inner: w([maybe(named("Pair", [named("Limits"), maybe(builtin("address"))]))]) } as Shape },
+      ];
+      expect(deploy(nullable)).toContain("Storage { a: W<uint8?> { v: 0 }.toCell(), b: W<Pair<Limits, address?>?> { v: 0 }.toCell() }");
+      const contract: Contract = {
+        name: "Dial",
+        schema: "1.0",
+        messages: [],
+        getters: [],
+        errors: [],
+        storage: { structName: "Storage", fields: nullable },
+        signature: { wrapped: false, publicKeyField: null },
+      };
+      expect(namedStorageTypes(contract).sort()).toEqual(["Limits", "Pair", "W"]);
+
       // Without the arguments the literal may not compile, so there is no deploy.
       const stub = deploy([{ name: "boxed", ty: "Cell<W>", shape: { kind: "cell", inner: w(null) } }]);
       expect(stub).toContain("TODO: deploy Dial with valid initial storage");

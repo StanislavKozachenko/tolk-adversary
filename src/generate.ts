@@ -273,10 +273,11 @@ function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
   return null;
 }
 
-/** A type written out: `Limits`, `W<int32>`, `Pair<Limits, Cell<Mode>>`. */
+/** A type written out: `Limits`, `W<int32>`, `Pair<Limits, Cell<Mode>>`, `W<uint8?>`. */
 function typeSource(ref: TypeRef): string {
   const name = ref.declared ? ident(ref.name) : ref.name;
-  return ref.args.length === 0 ? name : `${name}<${ref.args.map(typeSource).join(", ")}>`;
+  const args = ref.args.length === 0 ? "" : `<${ref.args.map(typeSource).join(", ")}>`;
+  return `${name}${args}${ref.nullable ? "?" : ""}`;
 }
 
 /** Type names that are written the same way in Tolk source as in the model. */

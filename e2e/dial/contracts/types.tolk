@@ -17,7 +17,7 @@ struct Storage {
     label: string
     tag: bytes8
     digest: Cell<bytes32>
-    boxed: Cell<Box<Limits>>
+    boxed: Cell<Box<Span?>>
     shelf: Shelf<Limits>
 }
 
