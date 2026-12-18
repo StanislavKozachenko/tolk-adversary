@@ -183,7 +183,8 @@ export function formatSummary(c: Contract): string {
     const op =
       m.opcode === null
         ? "<no opcode>"
-        : `0x${m.opcode.toString(16).padStart(8, "0")}/${m.opcodeLen}`;
+        : // As many digits as the prefix is long, the way it is declared: `0xff/8`.
+          `0x${m.opcode.toString(16).padStart(Math.ceil(m.opcodeLen / 4), "0")}/${m.opcodeLen}`;
     const replay = m.hasReplayHeader ? "  [replay-header]" : "";
     lines.push(`  [${m.channel}] ${op} ${m.name}${replay}`);
     for (const f of m.fields) lines.push(`      - ${f.name}: ${f.ty}`);

@@ -314,4 +314,23 @@ describe("resolver", () => {
       ["storage (WalletStorage):", "  - jettonBalance: coins", "  - ownerAddress: address", "  - minterAddress: address", ""].join("\n"),
     );
   });
+
+  it.each([
+    [0xff, 8, "0xff/8"],
+    [0x0f, 8, "0x0f/8"],
+    [0xff, 12, "0x0ff/12"],
+    [5, 3, "0x5/3"],
+    [1, 1, "0x1/1"],
+    [0, 32, "0x00000000/32"],
+    [0x0f8a7ea5, 32, "0x0f8a7ea5/32"],
+    [0xff, 40, "0x00000000ff/40"],
+  ])("prints the opcode %i of %i bits as %s in the summary", (prefix_num, prefix_len, printed) => {
+    const abi = miniAbi();
+    (abi.declarations[1] as { prefix: unknown }).prefix = { prefix_num, prefix_len };
+    expect(formatSummary(resolveAbiObject(abi))).toContain(`  [internal] ${printed} Ping\n`);
+  });
+
+  it("keeps the opcodes of the standard contracts at 8 digits in the summary (JettonWallet)", () => {
+    expect(formatSummary(load("JettonWallet"))).toContain("  [internal] 0x0f8a7ea5/32 AskToTransfer\n");
+  });
 });
