@@ -237,20 +237,42 @@ class Resolver {
   }
 
   /**
-   * Follow `AliasRef` entries to their underlying type. An instantiation of a
-   * generic alias (`Boxed<Limits>`) has a target of its own; the declaration's
-   * target is the generic one (`Box<T>`).
+   * One step along an alias: the type the `AliasRef` at `ty` stands for, or
+   * undefined when `ty` is not an alias or its target is not known. An
+   * instantiation of a generic alias (`Boxed<Limits>`) has a target of its own;
+   * the declaration's target is the generic one (`Box<T>`).
    */
+  private aliasTarget(ty: number): number | undefined {
+    if (this.kind(ty) !== "AliasRef") return undefined;
+    const name = getStr(this.ut(ty), "alias_name");
+    return this.aliasInst.get(ty) ?? (name === undefined ? undefined : getNum(this.declByName.get(name), "target_ty_idx"));
+  }
+
+  /** Follow `AliasRef` entries to their underlying type. */
   private resolveAlias(ty: number): number {
     for (let i = 0; i < 16; i++) {
-      if (this.kind(ty) !== "AliasRef") break;
-      const name = getStr(this.ut(ty), "alias_name");
-      const target =
-        this.aliasInst.get(ty) ?? (name === undefined ? undefined : getNum(this.declByName.get(name), "target_ty_idx"));
+      const target = this.aliasTarget(ty);
       if (target === undefined) break;
       ty = target;
     }
     return ty;
+  }
+
+  /**
+   * Is `ty` an alias that has its own serializer, or an alias of one? A value
+   * of such a type is laid out by `packToBuilder`, not the way its target is,
+   * so a cell of the target is not a cell of the alias.
+   */
+  private hasOwnSerializer(ty: number): boolean {
+    for (let i = 0; i < 16; i++) {
+      const target = this.aliasTarget(ty);
+      if (target === undefined) return false;
+      const name = getStr(this.ut(ty), "alias_name");
+      const custom = name === undefined ? undefined : this.declByName.get(name)?.["custom_pack_unpack"];
+      if (custom !== undefined && custom !== null && custom !== false) return true;
+      ty = target;
+    }
+    return false;
   }
 
   private structName(ty: number): string | undefined {
@@ -320,7 +342,10 @@ class Resolver {
       };
     }
     if (kind === "cellOf" && depth < 6 && this.shapeBudget > 0) {
-      return { kind: "cell", inner: this.shape(getNum(this.ut(ty), "inner_ty_idx") ?? -1, depth + 1) };
+      const inner = getNum(this.ut(ty), "inner_ty_idx") ?? -1;
+      // Built from the target, the cell would not have the alias's layout: leave it unbuilt.
+      if (this.hasOwnSerializer(inner)) return { kind: "cell", inner: { kind: "other", ty: `${this.typeStr(inner)} (own serializer)` } };
+      return { kind: "cell", inner: this.shape(inner, depth + 1) };
     }
     if (kind === "EnumRef") {
       const name = getStr(this.ut(ty), "enum_name");

@@ -265,6 +265,49 @@ describe("resolver", () => {
     ]);
   });
 
+  // `type Fancy = uint32` with `Fancy.packToBuilder` / `Fancy.unpackFromSlice`, as acton 1.2.0 and 1.2.1 write it.
+  it("leaves a cell of an alias with its own serializer unbuilt, directly or through another alias", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "AliasRef", alias_name: "Fancy" }, // 3
+      { kind: "AliasRef", alias_name: "F2" }, // 4: type F2 = Fancy
+      { kind: "AliasRef", alias_name: "Id" }, // 5: type Id = uint32
+      { kind: "cellOf", inner_ty_idx: 3 }, // 6
+      { kind: "cellOf", inner_ty_idx: 4 }, // 7
+      { kind: "cellOf", inner_ty_idx: 5 }, // 8
+      { kind: "AliasRef", alias_name: "Off" }, // 9: the flag is there, and false
+      { kind: "cellOf", inner_ty_idx: 9 }, // 10
+    );
+    abi.declarations.push(
+      { kind: "alias", name: "Fancy", ty_idx: 3, target_ty_idx: 0, custom_pack_unpack: { pack_to_builder: true, unpack_from_slice: true } },
+      { kind: "alias", name: "F2", ty_idx: 4, target_ty_idx: 3 },
+      { kind: "alias", name: "Id", ty_idx: 5, target_ty_idx: 0 },
+      { kind: "alias", name: "Off", ty_idx: 9, target_ty_idx: 0, custom_pack_unpack: null },
+    );
+    const uint32 = { kind: "other", ty: "uint32" };
+    const shapes = (fields: { name: string; ty_idx: number }[]): unknown => {
+      const copy = structuredClone(abi);
+      fieldsOf(copy, 0).push(...fields);
+      const contract = resolveAbiObject(copy);
+      const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
+      return [contract.storage.fields.slice(1).map((f) => f.shape), src.includes("TODO: deploy Mini")];
+    };
+
+    // The field's own type picks the serializer; a cell of a plain alias is a cell of its target.
+    expect(shapes([{ name: "direct", ty_idx: 3 }, { name: "plain", ty_idx: 8 }, { name: "off", ty_idx: 10 }])).toEqual([
+      [uint32, { kind: "cell", inner: uint32 }, { kind: "cell", inner: uint32 }],
+      false,
+    ]);
+    expect(shapes([{ name: "packed", ty_idx: 6 }])).toEqual([
+      [{ kind: "cell", inner: { kind: "other", ty: "Fancy (own serializer)" } }],
+      true,
+    ]);
+    expect(shapes([{ name: "chained", ty_idx: 7 }])).toEqual([
+      [{ kind: "cell", inner: { kind: "other", ty: "F2 (own serializer)" } }],
+      true,
+    ]);
+  });
+
   it("names a generic struct or alias with its type arguments", () => {
     const abi = miniAbi();
     abi.unique_types.push(
