@@ -123,8 +123,11 @@ function runGenerate(abiPath: string | undefined, values: GenerateValues): numbe
     : (values["storage-module"] ?? deriveStorageModule(project, wrapperName));
 
   if (storageModule === undefined && !contract.storage.absent) {
+    const wrapper = `${project}/wrappers/${wrapperName}.gen.tolk`;
     console.error(
-      `error: could not find the storage import in ${project}/wrappers/${wrapperName}.gen.tolk; pass --storage-module`,
+      isInWrappersDir(wrapperName) && !existsSync(wrapperPath(project, wrapperName))
+        ? `error: no wrapper at ${wrapper}; create it with \`acton wrapper\`, point --project at the Acton project, or pass --storage-module`
+        : `error: could not find the storage import in ${wrapper}; pass --storage-module`,
     );
     return 1;
   }
@@ -274,10 +277,17 @@ function wrapperPath(project: string, wrapperName: string): string {
   return join(project, "wrappers", `${wrapperName}.gen.tolk`);
 }
 
+/**
+ * Does the wrapper file of this name sit in `wrappers/` itself? The name can
+ * come from the ABI: only look inside wrappers/, never along a path it spells.
+ */
+function isInWrappersDir(wrapperName: string): boolean {
+  return !/[/\\]/.test(wrapperName) && wrapperName !== "." && wrapperName !== "..";
+}
+
 /** Read the storage import from the Acton-generated wrapper's header comment. */
 function deriveStorageModule(project: string, wrapperName: string): string | undefined {
-  // The name can come from the ABI: only look inside wrappers/, never along a path it spells.
-  if (/[/\\]/.test(wrapperName) || wrapperName === "." || wrapperName === "..") return undefined;
+  if (!isInWrappersDir(wrapperName)) return undefined;
   let text: string;
   try {
     text = readFileSync(wrapperPath(project, wrapperName), "utf8");
