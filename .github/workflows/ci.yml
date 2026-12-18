@@ -116,7 +116,9 @@ jobs:
 
       # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind.
       # Not every generated test passes as generated, so the result of each test
-      # is compared with the project's expected.txt instead of the exit status;
+      # is compared with the project's expected.txt instead of the exit status
+      # (without the duration at the end of the line, whatever its unit: acton
+      # prints ms, s and, with a Greek mu, μs);
       # a file that does not compile has no results and fails the comparison.
       - name: Generate adversarial tests and run them under acton
         run: |
@@ -125,7 +127,7 @@ jobs:
             acton build --output-abi build/abi --color never
             node ../../dist/cli.js generate "build/abi/${project##*:}.json" --project . --out tests/adversarial.test.tolk
             acton test tests/adversarial.test.tolk --color never | tee build/test.log || true
-            grep -E '^  (✓|✗) ' build/test.log | sed -E 's/^  //; s/ [0-9.]+(µs|ms|s)$//' | diff -u expected.txt -
+            grep -E '^  (✓|✗) ' build/test.log | sed -E 's/^  //; s/ [0-9.]+[^ 0-9.]*s$//' | diff -u expected.txt -
           done
 
       # The counter checks the sender before it reads a message's fields, and the
