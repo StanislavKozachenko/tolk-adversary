@@ -73,6 +73,14 @@ function run(argv: string[]): number {
     return command === undefined && !values.help ? 1 : 0;
   }
 
+  // A shell glob expands to several files; only one ABI is read per run.
+  const extra = positionals[2];
+  if (extra !== undefined && (command === "inspect" || command === "generate")) {
+    console.error(`error: \`${command}\` takes one ABI file, but got another argument: ${JSON.stringify(extra)}\n`);
+    console.error(USAGE);
+    return 1;
+  }
+
   switch (command) {
     case "inspect":
       return runInspect(positionals[1]);

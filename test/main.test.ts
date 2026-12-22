@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,6 +70,13 @@ describe("cli", () => {
 
     it("reports an option without its value", () => {
       expect(fail(["generate", fixture, "--out"])).toMatch(/^error: Option '--out <value>' argument missing/);
+    });
+
+    it.each(["inspect", "generate"])("reports a second ABI file given to %s, and writes nothing", (command) => {
+      const out = join(dir, "extra.test.tolk");
+      const err = fail([command, fixture, "other.json", "--storage-module", "../contracts/storage", "--out", out]);
+      expect(err).toMatch(/^error: `\w+` takes one ABI file, but got another argument: "other\.json"/);
+      expect(existsSync(out)).toBe(false);
     });
 
     it("reports an output path that can't be written", () => {
