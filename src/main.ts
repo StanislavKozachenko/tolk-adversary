@@ -164,6 +164,10 @@ const NOT_SOURCES = new Set(["node_modules", "tests", "wrappers", "build", "gen"
 /** Bounds for the search below, so that pointing `--project` at `/` does not read a disk. */
 const MAX_SOURCE_FILES = 2000;
 const MAX_SOURCE_BYTES = 1024 * 1024;
+/** `@name` or `@name(...)`, any number of them, ahead of a declaration on its line. */
+const ANNOTATIONS = String.raw`(?:@[\w.]+[ \t]*(?:\((?:"[^"\n]*"|[^()"\n])*\)[ \t]*)?)*`;
+/** A comment, or a string, which may hold what looks like the start of one. */
+const COMMENT_OR_STRING = /"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)/g;
 
 /**
  * Import specifiers for the files of `project` that declare the given types,
@@ -175,7 +179,7 @@ const MAX_SOURCE_BYTES = 1024 * 1024;
 function findTypeModules(project: string, types: string[], storageModule: string | undefined): string[] {
   if (types.length === 0) return [];
   const declares = types.map(
-    (t) => new RegExp(`^\\s*(?:struct|enum)\\s*(?:\\([^)]*\\)\\s*)?\`?${escapeRegExp(t)}\`?(?![A-Za-z0-9_$])`, "m"),
+    (t) => new RegExp(`^\\s*${ANNOTATIONS}(?:struct|enum)\\s*(?:\\([^)]*\\)\\s*)?\`?${escapeRegExp(t)}\`?(?![A-Za-z0-9_$])`, "m"),
   );
   const storageFile = storageModule === undefined ? undefined : sourceFile(project, storageModule);
   const found = new Set<string>();
@@ -184,7 +188,8 @@ function findTypeModules(project: string, types: string[], storageModule: string
     if (pendingTypes.size === 0) break;
     let text: string;
     try {
-      text = readFileSync(file, "utf8");
+      // A commented-out declaration is not one.
+      text = readFileSync(file, "utf8").replace(COMMENT_OR_STRING, (m) => (m.startsWith("/") ? " " : m));
     } catch {
       continue;
     }
