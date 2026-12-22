@@ -434,4 +434,45 @@ describe("resolver", () => {
   it("keeps the opcodes of the standard contracts at 8 digits in the summary (JettonWallet)", () => {
     expect(formatSummary(load("JettonWallet"))).toContain("  [internal] 0x0f8a7ea5/32 AskToTransfer\n");
   });
+
+  describe("the public key field of a signature-gated contract", () => {
+    /** Resolve a contract whose storage has these fields, by name and type index. */
+    function publicKeyField(fields: [string, number][]): string | null {
+      const abi = miniAbi();
+      abi.unique_types.push(
+        { kind: "uintN", n: 256 },
+        { kind: "nullable", inner_ty_idx: 3 },
+        { kind: "AliasRef", alias_name: "Key" },
+        { kind: "mapKV", key_ty_idx: 0, value_ty_idx: 3 },
+        { kind: "StructRef", struct_name: "Keys" },
+      );
+      abi.declarations.push(
+        { kind: "alias", name: "Key", ty_idx: 5, target_ty_idx: 3 },
+        { kind: "struct", name: "Keys", ty_idx: 7, fields: [{ name: "publicKey", ty_idx: 3 }] },
+      );
+      fieldsOf(abi, 0).push(...fields.map(([name, ty_idx]) => ({ name, ty_idx })));
+      return resolveAbiObject(abi).signature.publicKeyField;
+    }
+
+    it.each(["publicKey", "public_key", "pubkey", "pub_key", "ownerPublicKey"])("is found by the name %s", (name) => {
+      expect(publicKeyField([["lastHash", 3], [name, 3]])).toBe(name);
+    });
+
+    it("may be nullable or an alias of uint256", () => {
+      expect(publicKeyField([["lastHash", 3], ["publicKey", 4]])).toBe("publicKey");
+      expect(publicKeyField([["lastHash", 3], ["publicKey", 5]])).toBe("publicKey");
+      expect(publicKeyField([["owner", 5]])).toBe("owner");
+    });
+
+    it("is not a field that can't hold a key", () => {
+      expect(publicKeyField([["pubKeys", 6]])).toBeNull();
+      expect(publicKeyField([["pubKeyInfo", 7]])).toBeNull();
+      expect(publicKeyField([["pubKeys", 6], ["signer", 3]])).toBe("signer");
+    });
+
+    it("is not guessed among several uint256 fields, or from a nullable one", () => {
+      expect(publicKeyField([["a", 3], ["b", 3]])).toBeNull();
+      expect(publicKeyField([["a", 4]])).toBeNull();
+    });
+  });
 });
