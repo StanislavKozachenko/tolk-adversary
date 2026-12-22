@@ -128,7 +128,9 @@ other), and aliases (generic ones included) with a placeholder of the type
 behind them. Types the deploy has to name (an enum, the struct
 inside a `Cell<…>` and, when that struct is generic, its type arguments) are
 imported from the project file that declares them; a type argument that is an
-alias is written as the type it stands for, a nullable one as `T?`. When a storage field can't be
+alias is written as the type it stands for, a nullable one as `T?`, and a struct
+over `bitsN` / `bytesN`, whose arguments can't be told apart, is read from zero
+bits instead of being named. When a storage field can't be
 synthesized, `deployTarget()` degrades to a `// TODO` stub that fails its tests
 until it is filled in.
 
@@ -199,8 +201,10 @@ those were verified on the Telegram wallet (`WalletTg`).
   not a multiple of 4 bits, falls back to a `// TODO` deploy. So does a `Cell<…>`
   of a generic struct when a type argument is something other than an integer,
   `coins`, `bool`, `address`, `cell`, `string`, a struct, an enum, a `Cell` of
-  these, a nullable of these or an alias of these (a `bitsN` / `bytesN`, also
-  behind an alias, a map, an alias with its own serializer).
+  these, a nullable of these or an alias of these (a map, an alias with its own
+  serializer). A `bitsN` / `bytesN` argument works when all the struct holds is
+  integers, `coins`, `bool`, bits and structs of these, in a whole number of hex
+  digits.
 - A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`
   also falls back to the `// TODO` deploy: a cell built from the alias's target
   type would compile, but with another layout than the contract's.

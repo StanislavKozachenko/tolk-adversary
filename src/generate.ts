@@ -191,11 +191,13 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
  *
  * The ABI gives `bitsN` and `bytesN` the same entry (`bitsN` with the width in
  * bits), and Tolk does not assign one to the other, so a placeholder cannot
- * name its type in a cast. These take the type from where the value goes.
+ * name its type in a cast. These take the type from where the value goes. The
+ * last one does so for a generic struct with such a type among its arguments.
  */
 const HELPERS = {
   placeholderBits: "fun placeholderBits<T>(zeros: slice): T { return zeros as T; }\n",
   placeholderBitsCell: "fun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }\n",
+  placeholderStructCell: "fun placeholderStructCell<T>(zeros: slice): Cell<T> { return T.fromSlice(zeros).toCell(); }\n",
 } as const;
 type Helper = keyof typeof HELPERS;
 const HELPER_NAMES = Object.keys(HELPERS) as Helper[];
@@ -257,16 +259,22 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>): string | null {
  */
 function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
   if (inner.kind === "other" && BITS.test(inner.ty)) {
-    const zeros = zeroBits(inner.ty);
+    const zeros = zeroBits(Number(BITS.exec(inner.ty)?.[1]));
     if (zeros === null) return null;
     used.add("placeholderBitsCell");
     return `placeholderBitsCell(${zeros})`;
   }
+  if (inner.kind === "struct" && inner.typeArgs === null) {
+    // `.toCell()` needs the arguments, which can't be written: read the struct from zeros instead.
+    const zeros = zeroBits(inner.zeroBits ?? 0);
+    if (zeros === null) return null;
+    used.add("placeholderStructCell");
+    return `placeholderStructCell(${zeros})`;
+  }
   const value = shapePlaceholder(inner, used);
   if (value === null) return null;
   if (inner.kind === "struct") {
-    // A generic struct needs its arguments: the literal alone does not give them.
-    if (inner.name === "" || inner.typeArgs === null) return null;
+    if (inner.name === "") return null;
     return `${typeSource({ name: inner.name, declared: true, args: inner.typeArgs ?? [] })} ${value}.toCell()`;
   }
   if (inner.kind === "other" && SCALAR.test(inner.ty)) return `(${value} as ${inner.ty}).toCell()`;
@@ -285,9 +293,8 @@ const SCALAR = /^(u?int\d+|varu?int\d+|coins|bool|address)$/;
 /** What the model calls both `bitsN` and `bytesN`: N is in bits either way. */
 const BITS = /^bits(\d+)$/;
 
-/** A slice of as many zero bits as `ty` (`bitsN`) holds, or null if a hex literal can't give that many. */
-function zeroBits(ty: string): string | null {
-  const n = Number(BITS.exec(ty)?.[1]);
+/** A slice of `n` zero bits, or null if a hex literal can't give that many. */
+function zeroBits(n: number): string | null {
   // A hex literal has 4 bits per digit, a cell at most 1023 bits.
   return n > 0 && n <= 1023 && n % 4 === 0 ? `"${"0".repeat(n / 4)}".hexToSlice()` : null;
 }
@@ -309,6 +316,8 @@ export function namedStorageTypes(contract: Contract): string[] {
     if (shape.kind === "enum") names.add(shape.name);
     else if (shape.kind === "cell") visit(shape.inner, true);
     else if (shape.kind === "struct") {
+      // Read from zeros, not written: neither it nor its fields are named.
+      if (inCell && shape.typeArgs === null) return;
       if (inCell) visitRef({ name: shape.name, declared: true, args: shape.typeArgs ?? [] });
       for (const f of shape.fields) visit(f.shape, false);
     }
@@ -323,7 +332,7 @@ function placeholder(ty: string, used: Set<Helper>): string | null {
   if (ty === "coins" || ty === "int" || /^(var)?u?int\d+$/.test(ty)) return "0";
   if (ty === "string") return '""';
   if (BITS.test(ty)) {
-    const zeros = zeroBits(ty);
+    const zeros = zeroBits(Number(BITS.exec(ty)?.[1]));
     if (zeros === null) return null;
     used.add("placeholderBits");
     return `placeholderBits(${zeros})`;

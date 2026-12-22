@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { generateAdversarialTests, namedStorageTypes, type GenerateOptions } from "../src/generate";
-import { resolveContract, type Contract, type Message, type Shape, type TypeRef } from "../src/model";
+import { resolveContract, type Contract, type Field, type Message, type Shape, type TypeRef } from "../src/model";
 
 function gen(name: string, opts?: Partial<GenerateOptions>): string {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -261,6 +261,30 @@ describe("generate", () => {
       const stub = deploy([{ name: "boxed", ty: "Cell<W>", shape: { kind: "cell", inner: w(null) } }]);
       expect(stub).toContain("TODO: deploy Dial with valid initial storage");
       expect(stub).not.toContain(".fromStorage(");
+    });
+
+    it("reads a generic struct whose arguments can't be written from zero bits, without naming it", () => {
+      const boxed = (zeroBits: number): Field[] => [
+        {
+          name: "boxed",
+          ty: "Cell<W>",
+          shape: { kind: "cell", inner: { kind: "struct", name: "W", fields: [{ name: "v", shape: uint32 }], typeArgs: null, zeroBits } },
+        },
+      ];
+      const src = deploy(boxed(24));
+      expect(src).toContain('Storage { boxed: placeholderStructCell("000000".hexToSlice()) }');
+      expect(src).toContain("fun placeholderStructCell<T>(zeros: slice): Cell<T> { return T.fromSlice(zeros).toCell(); }\n");
+      const contract: Contract = {
+        name: "Dial",
+        schema: "1.0",
+        messages: [],
+        getters: [],
+        errors: [],
+        storage: { structName: "Storage", fields: boxed(24) },
+        signature: { wrapped: false, publicKeyField: null },
+      };
+      expect(namedStorageTypes(contract)).toEqual([]);
+      for (const bits of [0, 9, 1024]) expect(deploy(boxed(bits))).toContain("TODO: deploy Dial");
     });
 
     it.each<[string, Shape]>([
