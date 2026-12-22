@@ -41,6 +41,45 @@ describe("messages that parse without their fields", () => {
     expect(src).toContain("rejects a truncated Ping body");
     expect(src).not.toContain("truncated Note");
   });
+
+  it("looks into nested structs: only one that has something to read keeps the test", () => {
+    const abi = miniAbi();
+    const message = (name: string, fieldTy: number, prefix: number): void => {
+      const ty_idx = abi.unique_types.push({ kind: "StructRef", struct_name: name }) - 1;
+      abi.declarations.push({
+        kind: "struct",
+        name,
+        ty_idx,
+        prefix: { prefix_num: prefix, prefix_len: 32 },
+        fields: [{ name: "f", ty_idx: fieldTy }],
+      });
+      abi.incoming_messages.push({ body_ty_idx: ty_idx });
+    };
+    abi.unique_types.push(
+      { kind: "remaining" },
+      { kind: "StructRef", struct_name: "Tail" },
+      { kind: "StructRef", struct_name: "Empty" },
+      { kind: "StructRef", struct_name: "Tagged" },
+      { kind: "StructRef", struct_name: "Loop" },
+      { kind: "StructRef", struct_name: "Mixed" },
+      { kind: "StructRef", struct_name: "Undeclared" },
+    );
+    abi.declarations.push(
+      { kind: "struct", name: "Tail", ty_idx: 4, fields: [{ name: "empty", ty_idx: 5 }, { name: "rest", ty_idx: 3 }] },
+      { kind: "struct", name: "Empty", ty_idx: 5, fields: [] },
+      { kind: "struct", name: "Tagged", ty_idx: 6, prefix: { prefix_num: 1, prefix_len: 8 }, fields: [] },
+      { kind: "struct", name: "Loop", ty_idx: 7, fields: [{ name: "self", ty_idx: 7 }] },
+      { kind: "struct", name: "Mixed", ty_idx: 8, fields: [{ name: "n", ty_idx: 0 }, { name: "rest", ty_idx: 3 }] },
+    );
+    message("WithTail", 4, 2);
+    message("WithEmpty", 5, 3);
+    message("WithTagged", 6, 4);
+    message("WithLoop", 7, 5);
+    message("WithMixed", 8, 6);
+    message("WithUndeclared", 9, 7);
+    const contract = resolveAbiObject(abi);
+    expect(contract.messages.filter((m) => m.parsesWithoutFields).map((m) => m.name)).toEqual(["WithTail", "WithEmpty"]);
+  });
 });
 
 describe("the exit code of an unknown opcode", () => {
