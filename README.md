@@ -73,8 +73,9 @@ in `fixtures/`.)
 
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
 coverage checklist from the ABI. In the two cases it can't resolve from the ABI
-alone — a deploy it can't synthesize (array or tuple storage fields) or an exit
-code it can't pin down (no recognizable error) — it leaves a `// TODO`.
+alone — a deploy it can't synthesize (array or tuple storage fields, for
+example) or an exit code it can't pin down (no recognizable error) — it leaves a
+`// TODO`.
 
 ## Why
 
@@ -197,17 +198,21 @@ those were verified on the Telegram wallet (`WalletTg`).
   once, which is contract-specific.
 - Sends use the internal entry (`sendAny`); external-channel delivery is future
   work. Cross-channel coverage already exercises the channel separation.
-- Storage with array, tuple or `lisp_list` fields, or a `bitsN` whose width is
-  not a multiple of 4 bits, falls back to a `// TODO` deploy. So does a `Cell<…>`
-  of a generic struct when a type argument is something other than an integer,
-  `coins`, `bool`, `address`, `cell`, `string`, a struct, an enum, a `Cell` of
-  these, a nullable of these or an alias of these (a map, an alias with its own
-  serializer). A `bitsN` / `bytesN` argument works when all the struct holds is
-  integers, `coins`, `bool`, bits and structs of these, in a whole number of hex
-  digits.
+- Storage with array, tuple, `lisp_list`, `any_address` or union fields, or a
+  `bitsN` whose width is not a multiple of 4 bits, falls back to a `// TODO`
+  deploy. So does a `Cell<…>` of an enum, `string`, `cell`, a map or a nullable,
+  and a `Cell<…>` of a generic struct when a type argument is something other
+  than an integer, `coins`, `bool`, `address`, `cell`, `string`, a struct, an
+  enum, a `Cell` of these, a nullable of these or an alias of these (a map, an
+  alias with its own serializer). A `bitsN` / `bytesN` argument works when all
+  the struct holds is integers, `coins`, `bool`, bits and structs of these, in a
+  whole number of hex digits.
 - A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`
   also falls back to the `// TODO` deploy: a cell built from the alias's target
   type would compile, but with another layout than the contract's.
+- The ABI does not say which fields are `private`. A deploy that has to set one
+  does not compile (``field `Storage.p` is private``): build that storage with
+  a method of the struct instead.
 - The files declaring the types a deploy names are searched for under
   `--project` (not in `tests/`, `wrappers/`, `build/` or hidden directories). A
   type that is not found is left without an import, and the compiler says which
