@@ -10,6 +10,26 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- deploy a cell of a generic struct over bytesN (#94)
+
+### Fixed
+
+- reject arguments after the ABI file (#92)
+- find annotated declarations and skip commented-out ones (#91)
+- sign requests only when the internal body is signed (#89)
+- skip the truncated body of a message that reads no data (#90)
+- find a signer's key named publicKey (#88)
+
+### Changed
+
+- list every storage that gets no working deploy (#96)
+
+---
+
 ## [0.4.0] - 2026-12-18
 
 ### Breaking
