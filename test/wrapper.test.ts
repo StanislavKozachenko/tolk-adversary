@@ -248,6 +248,25 @@ describe("cli: locating the wrapper", () => {
       expect(imports(generate([abi, "--project", dir])).slice(-1)).toEqual(["../contracts/b"]);
     });
 
+    it("finds a declaration behind annotations on the same line", () => {
+      const { dir, abi } = typed("annotated", {
+        "contracts/types.tolk": "struct Storage { id: uint32 }\n",
+        "contracts/a.tolk": '@deprecated("see (new) enum Mode")\nstruct Old { min: uint32 }\n',
+        "contracts/limits.tolk": '@overflow1023_policy("suppress") struct Limits { min: uint32 }\n',
+        "contracts/mode.tolk": '@deprecated @custom("a (b)", 1) enum Mode { Idle }\n',
+      });
+      expect(imports(generate([abi, "--project", dir])).slice(-2)).toEqual(["../contracts/limits", "../contracts/mode"]);
+    });
+
+    it("skips a commented-out declaration, but not one after a string that looks like a comment", () => {
+      const { dir, abi } = typed("commented", {
+        "contracts/types.tolk": "struct Storage { id: uint32 }\n",
+        "contracts/a.tolk": "/*\nenum Mode { Old }\nstruct Limits { max: uint32 }\n*/\n",
+        "contracts/b.tolk": 'const GLOB = "/*"\nenum Mode { Idle }\n/* the pair */ struct Limits { min: uint32 }\n',
+      });
+      expect(imports(generate([abi, "--project", dir])).slice(-2)).toEqual(["@contracts/types", "../contracts/b"]);
+    });
+
     it("generates without the import when a type is nowhere in the project", () => {
       const { dir, abi } = typed("missing", { "contracts/types.tolk": "struct Storage { id: uint32 }\n" });
       expect(imports(generate([abi, "--project", dir]))).toEqual([...acton, "../wrappers/Mini.gen", "@contracts/types"]);
