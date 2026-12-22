@@ -112,7 +112,11 @@ export interface StorageSchema {
 }
 
 export interface SignatureInfo {
-  /** The incoming body is a signature wrapper (a `bits512` signature + the request). */
+  /**
+   * The internal body is a signature wrapper (a `bits512` signature + the
+   * request). The external one does not count: every test sends to the internal
+   * entry, which reads its own body.
+   */
   wrapped: boolean;
   /** The storage field holding the signer's public key, if one is present. */
   publicKeyField: string | null;
@@ -135,7 +139,6 @@ export function resolveContract(abi: Abi): Contract {
   for (const m of abi.incomingExternal) r.expand("external", m.body_ty_idx, messages);
 
   const storage = r.storageSchema(abi.storageTyIdx);
-  const bodies = [...abi.incomingMessages, ...abi.incomingExternal].map((m) => m.body_ty_idx);
   return {
     name: abi.contractName,
     schema: abi.schemaVersion,
@@ -144,7 +147,7 @@ export function resolveContract(abi: Abi): Contract {
     errors: abi.thrownErrors.map((e) => [displayErrorName(e), e.err_code]),
     storage,
     signature: {
-      wrapped: bodies.some((b) => r.isSignatureWrapped(b)),
+      wrapped: abi.incomingMessages.some((m) => r.isSignatureWrapped(m.body_ty_idx)),
       publicKeyField: publicKeyField(storage),
     },
   };

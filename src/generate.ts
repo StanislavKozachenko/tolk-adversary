@@ -7,7 +7,7 @@
  *   - truncated body per message (opcode only, fields missing) -> the contract
  *     must fail with a cell underflow (exit code 9).
  *
- * For signature-gated contracts (the incoming body is a `bits512` signature plus
+ * For signature-gated contracts (the internal body is a `bits512` signature plus
  * the request, with a public key in storage) the signature is checked before the
  * opcode, so each crafted request is signed with a deploy-time keypair whose
  * public key is placed in storage; otherwise the contract would reject at the
