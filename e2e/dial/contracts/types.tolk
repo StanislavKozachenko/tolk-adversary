@@ -16,7 +16,7 @@ struct Storage {
     packed: Cell<Limits>
     label: string
     tag: bytes8
-    digest: Cell<bytes32>
+    hashes: Cell<Hashes>
     boxed: Cell<Box<Span?>>
     shelf: Shelf<Limits>
 }

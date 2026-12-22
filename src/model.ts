@@ -57,9 +57,10 @@ export type Shape =
   /**
    * A struct, as its name and its fields in declaration order. `typeArgs` is
    * there for an instantiation of a generic struct: its type arguments, or null
-   * when one of them can't be written in source.
+   * when one of them can't be written in source. In the latter case `zeroBits`
+   * is how many zero bits a value of it can be read from, if it can be.
    */
-  | { kind: "struct"; name: string; fields: { name: string; shape: Shape }[]; typeArgs?: TypeRef[] | null }
+  | { kind: "struct"; name: string; fields: { name: string; shape: Shape }[]; typeArgs?: TypeRef[] | null; zeroBits?: number }
   /** A `Cell<T>`, as the shape of `T`. */
   | { kind: "cell"; inner: Shape }
   /** An enum and its first member (null when it declares none). */
@@ -97,8 +98,8 @@ export interface Message {
   headerOnlyParses: boolean;
   /**
    * Set when the message has fields but none of them has to read anything (a
-   * `RemainingBitsAndRefs`, an empty struct): the opcode alone is a complete body, so cutting the
-   * fields off does not make it malformed.
+   * `RemainingBitsAndRefs`, an empty struct): the opcode alone is a complete
+   * body, so cutting the fields off does not make it malformed.
    */
   parsesWithoutFields?: true;
 }
@@ -345,11 +346,13 @@ class Resolver {
         shape: this.shape(fty, depth + 1),
       }));
       const typeArgs = this.typeArgs(ty, 0);
+      const zeroBits = typeArgs === null ? this.zeroBits(ty, 0) : null;
       return {
         kind: "struct",
         name: this.structName(ty) ?? "",
         fields,
         ...(typeArgs === undefined ? {} : { typeArgs }),
+        ...(zeroBits === null ? {} : { zeroBits }),
       };
     }
     if (kind === "cellOf" && depth < 6 && this.shapeBudget > 0) {
@@ -366,6 +369,40 @@ class Resolver {
       }
     }
     return { kind: "other", ty: this.typeStr(ty) };
+  }
+
+  /**
+   * The number of bits a value of this type takes when they are all zero, or
+   * null when zeros are not known to be one: only fixed-width numbers and bits,
+   * `coins`, `bool` and structs of these count. A prefix or a serializer of its
+   * own asks for something else, and `address` rejects zeros.
+   */
+  private zeroBits(tyIdx: number, depth: number): number | null {
+    if (depth > 6 || --this.shapeBudget <= 0 || this.hasOwnSerializer(tyIdx)) return null;
+    const ty = this.resolveAlias(tyIdx);
+    switch (this.kind(ty)) {
+      case "uintN":
+      case "intN":
+      case "bitsN":
+        return getNum(this.ut(ty), "n") ?? null;
+      case "bool":
+        return 1;
+      case "coins":
+        return 4;
+      case "StructRef": {
+        const decl = this.declByName.get(this.structName(ty) ?? "");
+        if (decl === undefined || this.prefixOfDecl(decl) !== undefined) return null;
+        let total = 0;
+        for (const [, fty] of this.rawFields(ty, this.monomorph(ty))) {
+          const bits = this.zeroBits(fty, depth + 1);
+          if (bits === null) return null;
+          total += bits;
+        }
+        return total;
+      }
+      default:
+        return null;
+    }
   }
 
   /**

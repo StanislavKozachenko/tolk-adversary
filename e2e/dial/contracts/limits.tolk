@@ -10,3 +10,9 @@ struct Box<T> {
 type Shelf<T> = Box<T>
 
 type Span = Limits
+
+// In a cell of their own: a storage has room for four references.
+struct Hashes {
+    digest: Cell<bytes32>
+    sealed: Cell<Box<bytes8>>
+}

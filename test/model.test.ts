@@ -506,4 +506,37 @@ describe("resolver", () => {
       expect(publicKeyField([["a", 4]])).toBeNull();
     });
   });
+
+  it("counts the zero bits of a generic struct whose arguments can't be written, when zeros are a value of it", () => {
+    const abi = miniAbi();
+    const inner: [string, unknown, number | undefined][] = [
+      ["bits", { kind: "bitsN", n: 64 }, 65],
+      ["remaining", { kind: "remaining" }, undefined],
+      ["mapOf", { kind: "mapKV", key_ty_idx: 0, value_ty_idx: 0 }, undefined],
+      ["custom", { kind: "AliasRef", alias_name: "Own" }, undefined],
+      ["aliased", { kind: "AliasRef", alias_name: "Hash" }, 65],
+    ];
+    abi.unique_types.push({ kind: "genericT", name_t: "T" }, { kind: "bool" }); // 3, 4
+    abi.unique_types.push({ kind: "StructRef", struct_name: "W", type_args_ty_idx: [3] }); // 5: the declaration
+    abi.struct_instantiations = [];
+    for (const [name, type] of inner) {
+      const arg = abi.unique_types.push(type) - 1;
+      const w = abi.unique_types.push({ kind: "StructRef", struct_name: "W", type_args_ty_idx: [arg] }) - 1;
+      abi.struct_instantiations.push({ ty_idx: w, monomorphic_fields_ty_idx: [arg, 4] });
+      fieldsOf(abi, 0).push({ name, ty_idx: w });
+    }
+    abi.declarations.push(
+      { kind: "struct", name: "W", ty_idx: 5, type_params: ["T"], fields: [{ name: "v", ty_idx: 3 }, { name: "on", ty_idx: 4 }] },
+      { kind: "alias", name: "Own", ty_idx: 12, target_ty_idx: 6, custom_pack_unpack: { pack_to_builder: true } },
+      { kind: "alias", name: "Hash", ty_idx: 14, target_ty_idx: 6 },
+    );
+    const zeroBits = (): unknown[] =>
+      resolveAbiObject(abi).storage.fields.slice(1).map((f) => (f.shape?.kind === "struct" ? f.shape.zeroBits : "not a struct"));
+    expect(zeroBits()).toEqual(inner.map(([, , bits]) => bits));
+
+    // Zeros are not its opcode.
+    const w = abi.declarations.find((d) => d["name"] === "W");
+    if (w) w["prefix"] = { prefix_num: 1, prefix_len: 8 };
+    expect(zeroBits()).toEqual(inner.map(() => undefined));
+  });
 });
