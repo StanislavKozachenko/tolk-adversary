@@ -150,11 +150,16 @@ export function resolveContract(abi: Abi): Contract {
   };
 }
 
-/** The storage field that holds a public key, by name or by being a lone uint256. */
+/**
+ * The storage field that holds a public key: one named like it, or a lone
+ * `uint256`. Only a field the key can be assigned to counts (a `uint256`, an
+ * alias of one, by name also a `uint256?`), not a map or a struct of keys.
+ */
 function publicKeyField(storage: StorageSchema): string | null {
-  const byName = storage.fields.find((f) => /pub.?key/i.test(f.name));
+  const type = (f: Field): string => (f.shape?.kind === "other" ? f.shape.ty : f.ty);
+  const byName = storage.fields.find((f) => /pub(lic)?.?key/i.test(f.name) && /^uint256\??$/.test(type(f)));
   if (byName) return byName.name;
-  const uint256s = storage.fields.filter((f) => f.ty === "uint256");
+  const uint256s = storage.fields.filter((f) => type(f) === "uint256");
   return uint256s.length === 1 ? (uint256s[0]?.name ?? null) : null;
 }
 
