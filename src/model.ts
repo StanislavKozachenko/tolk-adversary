@@ -90,14 +90,14 @@ export interface Message {
   header: HeaderField[] | null;
   /**
    * Whether the body parses from the opcode and header alone (every field after
-   * the header is a `RemainingBitsAndRefs`, which accepts an empty tail). Such a
+   * the header accepts an empty tail, as `RemainingBitsAndRefs` does). Such a
    * message lets a header-validation test reach the header check without having
    * to synthesize the rest of the body.
    */
   headerOnlyParses: boolean;
   /**
-   * Set when the message has fields but every one of them is a
-   * `RemainingBitsAndRefs`: the opcode alone is a complete body, so cutting the
+   * Set when the message has fields but none of them has to read anything (a
+   * `RemainingBitsAndRefs`, an empty struct): the opcode alone is a complete body, so cutting the
    * fields off does not make it malformed.
    */
   parsesWithoutFields?: true;
@@ -153,11 +153,16 @@ export function resolveContract(abi: Abi): Contract {
   };
 }
 
-/** The storage field that holds a public key, by name or by being a lone uint256. */
+/**
+ * The storage field that holds a public key: one named like it, or a lone
+ * `uint256`. Only a field the key can be assigned to counts (a `uint256`, an
+ * alias of one, by name also a `uint256?`), not a map or a struct of keys.
+ */
 function publicKeyField(storage: StorageSchema): string | null {
-  const byName = storage.fields.find((f) => /pub.?key/i.test(f.name));
+  const type = (f: Field): string => (f.shape?.kind === "other" ? f.shape.ty : f.ty);
+  const byName = storage.fields.find((f) => /pub(lic)?.?key/i.test(f.name) && /^uint256\??$/.test(type(f)));
   if (byName) return byName.name;
-  const uint256s = storage.fields.filter((f) => f.ty === "uint256");
+  const uint256s = storage.fields.filter((f) => type(f) === "uint256");
   return uint256s.length === 1 ? (uint256s[0]?.name ?? null) : null;
 }
 
@@ -213,6 +218,7 @@ class Resolver {
   /** `ty_idx` of an instantiation of a generic alias to the `ty_idx` it stands for. */
   private readonly aliasInst = new Map<number, number>();
   private readonly seqnoByType = new Map<number, boolean>();
+  private readonly readsNothingByType = new Map<number, boolean>();
   private readonly nameByType = new Map<number, string>();
   /** Nodes left for the storage shape; see {@link shape}. */
   private shapeBudget = MAX_SHAPE_NODES;
@@ -491,14 +497,13 @@ class Resolver {
     return out;
   }
 
-  /** Does the body parse from opcode + header alone (trailing fields all `remaining`)? */
+  /** Does the body parse from opcode + header alone (no trailing field has to read anything)? */
   private headerOnlyParses(ty: number, mono: number[] | undefined): boolean {
     if (this.headerFields(ty, mono) === null) return false;
     const rf = this.rawFields(ty, mono);
     for (let i = 1; i < rf.length; i++) {
       const field = rf[i];
-      if (field === undefined) continue;
-      if (this.kind(this.resolveAlias(field[1])) !== "remaining") return false;
+      if (field !== undefined && !this.readsNothing(field[1])) return false;
     }
     return true;
   }
@@ -506,9 +511,30 @@ class Resolver {
   /** `parsesWithoutFields`, as a fragment to spread into a {@link Message}. */
   private withoutFields(ty: number, mono: number[] | undefined): { parsesWithoutFields?: true } {
     const fields = this.rawFields(ty, mono);
-    const allRemaining =
-      fields.length > 0 && fields.every(([, fty]) => this.kind(this.resolveAlias(fty)) === "remaining");
-    return allRemaining ? { parsesWithoutFields: true } : {};
+    return fields.length > 0 && fields.every(([, fty]) => this.readsNothing(fty)) ? { parsesWithoutFields: true } : {};
+  }
+
+  /**
+   * Can a value of this type be read from an empty slice? True for
+   * `RemainingBitsAndRefs`, `void` and a struct made of nothing else (an empty
+   * one included), unless the struct has a prefix to read. Each type is looked
+   * at once, and a cycle counts as "no", as in {@link hasSeqno}.
+   */
+  private readsNothing(tyIdx: number): boolean {
+    const ty = this.resolveAlias(tyIdx);
+    const kind = this.kind(ty);
+    if (kind === "remaining" || kind === "void") return true;
+    if (kind !== "StructRef") return false;
+    const known = this.readsNothingByType.get(ty);
+    if (known !== undefined) return known;
+    this.readsNothingByType.set(ty, false);
+    const decl = this.declByName.get(this.structName(ty) ?? "");
+    const result =
+      decl !== undefined &&
+      this.prefixOfDecl(decl) === undefined &&
+      this.rawFields(ty, this.monomorph(ty)).every(([, fty]) => this.readsNothing(fty));
+    this.readsNothingByType.set(ty, result);
+    return result;
   }
 
   private prefixOfDecl(decl: JsonObject | undefined): [number, number] | undefined {
