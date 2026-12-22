@@ -132,7 +132,7 @@ alias is written as the type it stands for, a nullable one as `T?`. When a stora
 synthesized, `deployTarget()` degrades to a `// TODO` stub that fails its tests
 until it is filled in.
 
-**Signature-aware.** When the incoming body is a `bits512` signature plus the
+**Signature-aware.** When the internal body is a `bits512` signature plus the
 request (with a public key in storage), each crafted request is signed with the
 deploy keypair so the tests reach the branch under test instead of the signature
 gate.

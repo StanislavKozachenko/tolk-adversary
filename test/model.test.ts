@@ -434,4 +434,35 @@ describe("resolver", () => {
   it("keeps the opcodes of the standard contracts at 8 digits in the summary (JettonWallet)", () => {
     expect(formatSummary(load("JettonWallet"))).toContain("  [internal] 0x0f8a7ea5/32 AskToTransfer\n");
   });
+
+  it.each([
+    ["internal", true],
+    ["external", false],
+  ] as const)("takes the body as signed when the %s one is a signature wrapper: %s", (channel, wrapped) => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "bitsN", n: 512 },
+      { kind: "union", variants: [{ variant_ty_idx: 2, prefix_num: 1, prefix_len: 32 }] },
+      { kind: "StructRef", struct_name: "Signed" },
+      { kind: "uintN", n: 256 },
+    );
+    abi.declarations.push({
+      kind: "struct",
+      name: "Signed",
+      ty_idx: 5,
+      fields: [
+        { name: "signature", ty_idx: 3 },
+        { name: "request", ty_idx: 4 },
+      ],
+    });
+    fieldsOf(abi, 0).push({ name: "pubkey", ty_idx: 6 });
+    if (channel === "internal") abi.incoming_messages = [{ body_ty_idx: 5 }];
+    else abi.incoming_external = [{ body_ty_idx: 5 }];
+
+    const contract = resolveAbiObject(abi);
+    expect(contract.signature).toEqual({ wrapped, publicKeyField: "pubkey" });
+    const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
+    expect(src.includes("crypto.sign(")).toBe(wrapped);
+    expect(src).toContain("rejects a truncated Ping body");
+  });
 });
