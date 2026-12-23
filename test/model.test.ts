@@ -460,7 +460,7 @@ describe("resolver", () => {
     else abi.incoming_external = [{ body_ty_idx: 5 }];
 
     const contract = resolveAbiObject(abi);
-    expect(contract.signature).toEqual({ wrapped, publicKeyField: "pubkey" });
+    expect(contract.signature).toEqual({ wrapped, publicKeyPath: ["pubkey"] });
     const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
     expect(src.includes("crypto.sign(")).toBe(wrapped);
     expect(src).toContain("rejects a truncated Ping body");
@@ -586,13 +586,15 @@ describe("resolver", () => {
         { kind: "AliasRef", alias_name: "Key" },
         { kind: "mapKV", key_ty_idx: 0, value_ty_idx: 3 },
         { kind: "StructRef", struct_name: "Keys" },
+        { kind: "bitsN", n: 256 },
+        { kind: "cellOf", inner_ty_idx: 7 },
       );
       abi.declarations.push(
         { kind: "alias", name: "Key", ty_idx: 5, target_ty_idx: 3 },
         { kind: "struct", name: "Keys", ty_idx: 7, fields: [{ name: "publicKey", ty_idx: 3 }] },
       );
       fieldsOf(abi, 0).push(...fields.map(([name, ty_idx]) => ({ name, ty_idx })));
-      return resolveAbiObject(abi).signature.publicKeyField;
+      return resolveAbiObject(abi).signature.publicKeyPath?.join(".") ?? null;
     }
 
     it.each(["publicKey", "public_key", "pubkey", "pub_key", "ownerPublicKey"])("is found by the name %s", (name) => {
@@ -607,8 +609,19 @@ describe("resolver", () => {
 
     it("is not a field that can't hold a key", () => {
       expect(publicKeyField([["pubKeys", 6]])).toBeNull();
-      expect(publicKeyField([["pubKeyInfo", 7]])).toBeNull();
       expect(publicKeyField([["pubKeys", 6], ["signer", 3]])).toBe("signer");
+    });
+
+    it("may be bits256, by name", () => {
+      expect(publicKeyField([["lastHash", 3], ["publicKey", 8]])).toBe("publicKey");
+      expect(publicKeyField([["codeHash", 8]])).toBeNull();
+    });
+
+    it("is found by name in a nested struct or a cell of one, when only one is there", () => {
+      expect(publicKeyField([["lastHash", 3], ["auth", 7]])).toBe("auth.publicKey");
+      expect(publicKeyField([["auth", 9]])).toBe("auth.publicKey");
+      expect(publicKeyField([["auth", 7], ["publicKey", 3]])).toBe("publicKey");
+      expect(publicKeyField([["owner", 7], ["guardian", 9]])).toBeNull();
     });
 
     it("is not guessed among several uint256 fields, or from a nullable one", () => {

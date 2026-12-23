@@ -52,6 +52,11 @@ export interface TypeRef {
   nullable?: true;
 }
 
+export interface NamedShape {
+  name: string;
+  shape: Shape;
+}
+
 /** What a value of a type is made of, with aliases followed. */
 export type Shape =
   /**
@@ -60,7 +65,7 @@ export type Shape =
    * when one of them can't be written in source. In the latter case `zeroBits`
    * is how many zero bits a value of it can be read from, if it can be.
    */
-  | { kind: "struct"; name: string; fields: { name: string; shape: Shape }[]; typeArgs?: TypeRef[] | null; zeroBits?: number }
+  | { kind: "struct"; name: string; fields: NamedShape[]; typeArgs?: TypeRef[] | null; zeroBits?: number }
   /** A `Cell<T>`, as the shape of `T`. */
   | { kind: "cell"; inner: Shape }
   /** An enum and its first member (null when it declares none). */
@@ -141,8 +146,11 @@ export interface SignatureInfo {
    * entry, which reads its own body.
    */
   wrapped: boolean;
-  /** The storage field holding the signer's public key, if one is present. */
-  publicKeyField: string | null;
+  /**
+   * Where the storage holds the signer's public key: a field's name, after those
+   * of the structs (or cells of structs) it is in. Null when that is not known.
+   */
+  publicKeyPath: string[] | null;
 }
 
 export interface Contract {
@@ -171,22 +179,37 @@ export function resolveContract(abi: Abi): Contract {
     storage,
     signature: {
       wrapped: abi.incomingMessages.some((m) => r.isSignatureWrapped(m.body_ty_idx)),
-      publicKeyField: publicKeyField(storage),
+      publicKeyPath: publicKeyPath(storage),
     },
   };
 }
 
 /**
  * The storage field that holds a public key: one named like it, or a lone
- * `uint256`. Only a field the key can be assigned to counts (a `uint256`, an
- * alias of one, by name also a `uint256?`), not a map or a struct of keys.
+ * `uint256`. Only a field the key can be assigned to counts (a `uint256` or a
+ * `bits256`, an alias of one, by name also a `uint256?`), not a map or a struct
+ * of keys. By name it may be in a nested struct, if it is the only one there.
  */
-function publicKeyField(storage: StorageSchema): string | null {
-  const type = (f: Field): string => (f.shape?.kind === "other" ? f.shape.ty : f.ty);
-  const byName = storage.fields.find((f) => /pub(lic)?.?key/i.test(f.name) && /^uint256\??$/.test(type(f)));
-  if (byName) return byName.name;
-  const uint256s = storage.fields.filter((f) => type(f) === "uint256");
-  return uint256s.length === 1 ? (uint256s[0]?.name ?? null) : null;
+function publicKeyPath(storage: StorageSchema): string[] | null {
+  const shapes = storage.fields.map((f) => ({ name: f.name, shape: f.shape ?? ({ kind: "other", ty: f.ty } as const) }));
+  const isKey = (f: NamedShape): boolean =>
+    /pub(lic)?.?key/i.test(f.name) && f.shape.kind === "other" && /^(uint256\??|bits256)$/.test(f.shape.ty);
+  const byName = shapes.find(isKey);
+  if (byName) return [byName.name];
+
+  const nested: string[][] = [];
+  const search = (fields: NamedShape[], path: string[]): void => {
+    for (const f of fields) {
+      if (isKey(f)) nested.push([...path, f.name]);
+      const struct = f.shape.kind === "cell" ? f.shape.inner : f.shape;
+      if (struct.kind === "struct") search(struct.fields, [...path, f.name]);
+    }
+  };
+  search(shapes, []);
+  if (nested.length > 0) return nested.length === 1 ? (nested[0] ?? null) : null;
+
+  const uint256s = shapes.filter((f) => f.shape.kind === "other" && f.shape.ty === "uint256");
+  return uint256s.length === 1 && uint256s[0] ? [uint256s[0].name] : null;
 }
 
 /** Bit width of a `uintN` type string, or null if it is not a plain uint. */

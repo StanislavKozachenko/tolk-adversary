@@ -1,0 +1,6 @@
+✓ adversarial: rejects an unknown opcode
+✓ adversarial: rejects a truncated Touch body
+✓ adversarial: rejects a truncated SetLimit body
+✓ adversarial: rejects a wrong seqno (replay protection)
+✓ adversarial: rejects an expired message
+✓ adversarial: rejects a wrong subwallet id
