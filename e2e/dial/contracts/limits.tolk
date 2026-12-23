@@ -1,3 +1,5 @@
+import "mode"
+
 struct Limits {
     min: uint32
     max: uint32
@@ -15,4 +17,13 @@ type Span = Limits
 struct Hashes {
     digest: Cell<bytes32>
     sealed: Cell<Box<bytes8>>
+    others: Cell<Others>
+}
+
+struct Others {
+    mode: Cell<Mode>
+    text: Cell<string>
+    raw: Cell<cell>
+    span: Cell<Span?>
+    target: any_address
 }

@@ -201,12 +201,14 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
  * The ABI gives `bitsN` and `bytesN` the same entry (`bitsN` with the width in
  * bits), and Tolk does not assign one to the other, so a placeholder cannot
  * name its type in a cast. These take the type from where the value goes. The
- * last one does so for a generic struct with such a type among its arguments.
+ * third one does so for a generic struct with such a type among its arguments,
+ * the last one for a cell of a nullable, whatever it is a nullable of.
  */
 const HELPERS = {
   placeholderBits: "fun placeholderBits<T>(zeros: slice): T { return zeros as T; }\n",
   placeholderBitsCell: "fun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }\n",
   placeholderStructCell: "fun placeholderStructCell<T>(zeros: slice): Cell<T> { return T.fromSlice(zeros).toCell(); }\n",
+  placeholderNullCell: "fun placeholderNullCell<T>(): Cell<T?> { return (null as T?).toCell(); }\n",
 } as const;
 type Helper = keyof typeof HELPERS;
 const HELPER_NAMES = Object.keys(HELPERS) as Helper[];
@@ -275,7 +277,7 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | n
  * A `Cell<T>` value: the placeholder of `T`, `.toCell()`. Unlike a field, the
  * receiver of a method call gives the compiler no type to infer, so `T` is
  * written out: a struct by name, with its type arguments when it is generic, a
- * scalar as a cast. Bits, whose type can't be named (see {@link HELPERS}), go
+ * scalar as a cast (an enum's member has its type already). Bits, whose type can't be named (see {@link HELPERS}), go
  * through a helper that returns the cell.
  */
 function cellPlaceholder(inner: Shape, used: Set<Helper>, keyPath: string[] | null): string | null {
@@ -298,6 +300,11 @@ function cellPlaceholder(inner: Shape, used: Set<Helper>, keyPath: string[] | nu
     if (inner.name === "") return null;
     return `${typeSource({ name: inner.name, declared: true, args: inner.typeArgs ?? [] })} ${value}.toCell()`;
   }
+  if (inner.kind === "enum") return `${value}.toCell()`;
+  if (inner.kind === "other" && inner.ty.endsWith("?") && !keyPath) {
+    used.add("placeholderNullCell");
+    return "placeholderNullCell()";
+  }
   if (inner.kind === "other" && SCALAR.test(inner.ty)) return `(${value} as ${inner.ty}).toCell()`;
   return null;
 }
@@ -310,7 +317,7 @@ function typeSource(ref: TypeRef): string {
 }
 
 /** Type names that are written the same way in Tolk source as in the model. */
-const SCALAR = /^(u?int\d+|varu?int\d+|coins|bool|address)$/;
+const SCALAR = /^(u?int\d+|varu?int\d+|coins|bool|address|any_address|string|cell)$/;
 /** What the model calls both `bitsN` and `bytesN`: N is in bits either way. */
 const BITS = /^bits(\d+)$/;
 
@@ -362,6 +369,7 @@ function placeholder(ty: string, used: Set<Helper>): string | null {
   }
   if (ty === "bool") return "false";
   if (ty === "address") return "address.fromWorkchainAndHash(0, 0)";
+  if (ty === "any_address") return "createAddressNone()";
   if (ty === "cell") return "beginCell().endCell()";
   // `RemainingBitsAndRefs`: the rest of the storage cell, here nothing.
   if (ty === "remaining" || ty === "slice") return "createEmptySlice()";
