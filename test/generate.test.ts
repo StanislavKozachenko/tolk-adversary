@@ -101,7 +101,7 @@ describe("generate", () => {
       getters: [],
       errors: [],
       storage: { structName: "WidgetStorage", fields: [{ name: "inner", ty: "Cell<Thing>" }] },
-      signature: { wrapped: false, publicKeyField: null },
+      signature: { wrapped: false, publicKeyPath: null },
     };
     const src = generateAdversarialTests(contract, {
       wrapperModule: "../wrappers/Widget.gen",
@@ -112,9 +112,9 @@ describe("generate", () => {
   });
 
   it.each([
-    ["a storage field that can't be synthesized", [{ name: "publicKey", ty: "uint256" }, { name: "inner", ty: "Cell<Thing>" }], "publicKey"],
+    ["a storage field that can't be synthesized", [{ name: "publicKey", ty: "uint256" }, { name: "inner", ty: "Cell<Thing>" }], ["publicKey"]],
     ["no known key field", [{ name: "id", ty: "uint32" }], null],
-  ])("keeps the requests signed when the deploy is a stub: %s", (_, fields, publicKeyField) => {
+  ])("keeps the requests signed when the deploy is a stub: %s", (_, fields, publicKeyPath) => {
     const contract: Contract = {
       name: "Gate",
       schema: "1.0",
@@ -122,7 +122,7 @@ describe("generate", () => {
       getters: [],
       errors: [],
       storage: { structName: "Storage", fields },
-      signature: { wrapped: true, publicKeyField },
+      signature: { wrapped: true, publicKeyPath },
     };
     const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Gate.gen", storageModule: "../contracts/types" });
     expect(src).toContain("// TODO: deploy Gate with");
@@ -132,7 +132,32 @@ describe("generate", () => {
     expect(src).toContain("return (Gate.fromAddress(deployer.address), deployer.address, kp);");
     expect(src).toContain("val (target, from, kp) = deployTarget();");
     expect(src).toContain("crypto.sign(kp.privateKey, request)");
-    expect(src.includes("could not tell which storage field holds it")).toBe(publicKeyField === null);
+    expect(src.includes("could not tell which storage field holds it")).toBe(publicKeyPath === null);
+  });
+
+  it("puts the signer's key where the storage has it, converted for bits256", () => {
+    const auth = (ty: string): Shape => ({ kind: "struct", name: "Auth", fields: [{ name: "id", shape: { kind: "other", ty: "uint8" } }, { name: "publicKey", shape: { kind: "other", ty } }] });
+    const deploy = (shape: Shape): string =>
+      generateAdversarialTests(
+        {
+          name: "Gate",
+          schema: "1.0",
+          messages: [],
+          getters: [],
+          errors: [],
+          storage: { structName: "Storage", fields: [{ name: "publicKey", ty: "uint8", shape: { kind: "other", ty: "uint8" } }, { name: "auth", ty: "Auth", shape }] },
+          signature: { wrapped: true, publicKeyPath: ["auth", "publicKey"] },
+        },
+        { wrapperModule: "../wrappers/Gate.gen", storageModule: "../contracts/types" },
+      );
+    expect(deploy(auth("uint256"))).toContain("Storage { publicKey: 0, auth: { id: 0, publicKey: kp.publicKey } }");
+    expect(deploy({ kind: "cell", inner: auth("uint256") })).toContain("auth: Auth { id: 0, publicKey: kp.publicKey }.toCell() }");
+    const bits = deploy(auth("bits256"));
+    expect(bits).toContain("publicKey: placeholderBits(beginCell().storeUint(kp.publicKey, 256).endCell().beginParse()) }");
+    expect(bits).toContain("fun placeholderBits<T>(");
+    // Read from zeros as a whole, a generic struct has no place for the key.
+    const generic: Shape = { ...(auth("uint256") as Extract<Shape, { kind: "struct" }>), typeArgs: null, zeroBits: 264 };
+    expect(deploy({ kind: "cell", inner: generic })).toContain("// TODO: deploy Gate with valid initial storage");
   });
 
   describe("storage shapes", () => {
@@ -144,7 +169,7 @@ describe("generate", () => {
         getters: [],
         errors: [],
         storage: { structName: "Storage", fields },
-        signature: { wrapped: false, publicKeyField: null },
+        signature: { wrapped: false, publicKeyPath: null },
       };
       return generateAdversarialTests(contract, {
         wrapperModule: "../wrappers/Dial.gen",
@@ -277,7 +302,7 @@ describe("generate", () => {
         getters: [],
         errors: [],
         storage: { structName: "Storage", fields: nullable },
-        signature: { wrapped: false, publicKeyField: null },
+        signature: { wrapped: false, publicKeyPath: null },
       };
       expect(namedStorageTypes(contract).sort()).toEqual(["Limits", "Pair", "W"]);
 
@@ -305,7 +330,7 @@ describe("generate", () => {
         getters: [],
         errors: [],
         storage: { structName: "Storage", fields: boxed(24) },
-        signature: { wrapped: false, publicKeyField: null },
+        signature: { wrapped: false, publicKeyPath: null },
       };
       expect(namedStorageTypes(contract)).toEqual([]);
       for (const bits of [0, 9, 1024]) expect(deploy(boxed(bits))).toContain("TODO: deploy Dial");
@@ -339,7 +364,7 @@ describe("generate", () => {
         getters: [],
         errors: [],
         storage: { structName: "Storage", fields: [...fields, ...extra] },
-        signature: { wrapped: false, publicKeyField: null },
+        signature: { wrapped: false, publicKeyPath: null },
       });
       // `Plain` is built as an untyped literal, so it is not named.
       expect(namedStorageTypes(contract([])).sort()).toEqual(["Kind", "Limits", "Mode"]);
@@ -367,7 +392,7 @@ describe("generate", () => {
         getters: [],
         errors: [],
         storage: { structName: "Storage", fields: [] },
-        signature: { wrapped: false, publicKeyField: null },
+        signature: { wrapped: false, publicKeyPath: null },
       };
       const src = generateAdversarialTests(contract, {
         wrapperModule: "../wrappers/Dial.gen",
@@ -412,7 +437,7 @@ describe("generate", () => {
         getters: [],
         errors: [["<plain_int:65535>", 0xffff]],
         storage: { structName: "Storage", fields: [{ name: "id", ty: "uint32" }] },
-        signature: { wrapped: false, publicKeyField: null },
+        signature: { wrapped: false, publicKeyPath: null },
         ...over,
       };
     }
@@ -466,7 +491,7 @@ describe("generate", () => {
           {
             errors: [["Errors.InvalidSeqno", 133]],
             storage: { structName: "Storage", fields: [{ name: "publicKey", ty: "uint256" }] },
-            signature: { wrapped: true, publicKeyField: "publicKey" },
+            signature: { wrapped: true, publicKeyPath: ["publicKey"] },
           },
         ),
         opts,

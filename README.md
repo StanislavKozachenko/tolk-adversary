@@ -138,8 +138,10 @@ until it is filled in.
 **Signature-aware.** When the internal body is a `bits512` signature plus the
 request, each crafted request is signed with the
 deploy keypair so the tests reach the branch under test instead of the signature
-gate. When it is not clear which storage field holds the key, `deployTarget()` is
-a `// TODO` stub: store `kp.publicKey` there.
+gate. The key is stored in the `uint256` or `bits256` field named like a public
+key, also when that is in a nested struct or a `Cell<…>` of one, or in the only
+`uint256` field. When it is not clear which field that is, `deployTarget()` is a
+`// TODO` stub: store `kp.publicKey` there.
 
 **Requests inside a wrapper.** When the messages are a field of a wrapper struct,
 the fields ahead of that one are written too: numbers, `coins`, `bool` and bits
@@ -195,7 +197,8 @@ entry put into `config` by hand the deploy goes through, and the five tests then
 fail because the contract does not fail on their messages.)
 
 No contract in this corpus exercises the signature and replay-header families;
-those were verified on the Telegram wallet (`WalletTg`).
+those were verified on the Telegram wallet (`WalletTg`) and run in CI on
+`e2e/signed`.
 
 ## Limitations
 
@@ -232,8 +235,9 @@ those were verified on the Telegram wallet (`WalletTg`).
 `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`. CI also runs an
 e2e job that generates tests for the vendored Acton projects under `e2e/` and
 runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
-`e2e/counter` (32-bit opcodes, an owner address in storage) and `e2e/dial`
-(8-bit opcodes, one storage field of each synthesized kind). Each project's
+`e2e/counter` (32-bit opcodes, an owner address in storage), `e2e/dial`
+(8-bit opcodes, one storage field of each synthesized kind) and `e2e/signed`
+(signed requests with a replay header). Each project's
 `expected.txt` lists which generated tests pass: the counter's two truncated
 bodies do not, they stop at its owner check. The corpus job runs under acton
 1.2.0, which is what acton-contracts is written for.

@@ -77,7 +77,7 @@ const MSG_VALUE = "100000000"; // 0.1 TON in nanotons
 
 interface Ctx {
   signed: boolean;
-  publicKeyField: string | null;
+  publicKeyPath: string[] | null;
   /** Test titles used so far: each becomes a function name, which must be unique. */
   titles: Set<string>;
 }
@@ -85,7 +85,7 @@ interface Ctx {
 export function generateAdversarialTests(contract: Contract, opts: GenerateOptions): string {
   const ctx: Ctx = {
     signed: contract.signature.wrapped,
-    publicKeyField: contract.signature.publicKeyField,
+    publicKeyPath: contract.signature.publicKeyPath,
     titles: new Set(),
   };
   const out: string[] = [];
@@ -142,12 +142,12 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
 /** `name` is the wrapper type, already written as an identifier. */
 function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   const { structName, fields } = c.storage;
-  const overrides = ctx.signed && ctx.publicKeyField ? { [ctx.publicKeyField]: "kp.publicKey" } : {};
+  const keyPath = ctx.signed ? ctx.publicKeyPath : null;
   const used = new Set<Helper>();
   // Without storage the wrapper's `fromStorage` takes no storage argument.
   // A signed contract whose key field is not known would only ever see signatures it refuses.
-  const keyMissing = ctx.signed && ctx.publicKeyField === null;
-  const literal = c.storage.absent ? "" : storageLiteral(structName, fields, overrides, used);
+  const keyMissing = ctx.signed && keyPath === null;
+  const literal = c.storage.absent ? "" : storageLiteral(structName, fields, keyPath, used);
   // The helpers the literal calls, in a fixed order, ahead of the deploy.
   const helpers = HELPER_NAMES.filter((h) => used.has(h)).map((h) => HELPERS[h]);
 
@@ -213,38 +213,50 @@ const HELPER_NAMES = Object.keys(HELPERS) as Helper[];
 
 /**
  * A `Struct { field: placeholder, ... }` literal, or null if any field can't be
- * synthesized. The helpers it calls are added to `used` (which may also receive
+ * synthesized. The field at `keyPath` gets the signer's public key. The helpers it calls are added to `used` (which may also receive
  * some when the result is null).
  */
 function storageLiteral(
   structName: string | null,
   fields: Field[],
-  overrides: Record<string, string>,
+  keyPath: string[] | null,
   used: Set<Helper> = new Set(),
 ): string | null {
   if (structName === null) return null;
   if (fields.length === 0) return `${ident(structName)} {}`;
   const parts: string[] = [];
   for (const f of fields) {
-    const v = overrides[f.name] ?? (f.shape ? shapePlaceholder(f.shape, used) : placeholder(f.ty, used));
+    const v = shapePlaceholder(f.shape ?? { kind: "other", ty: f.ty }, used, keyPathIn(keyPath, f.name));
     if (v === null) return null;
     parts.push(`${ident(f.name)}: ${v}`);
   }
   return `${ident(structName)} { ${parts.join(", ")} }`;
 }
 
+/** What is left of the path to the key inside the field `name`, or null when it does not lead there. */
+function keyPathIn(keyPath: string[] | null, name: string): string[] | null {
+  return keyPath?.[0] === name ? keyPath.slice(1) : null;
+}
+
+/** The signer's public key as a value of the field that holds it (`KeyPair` has it as a number). */
+function publicKeyValue(ty: string, used: Set<Helper>): string {
+  if (!BITS.test(ty)) return "kp.publicKey";
+  used.add("placeholderBits");
+  return "placeholderBits(beginCell().storeUint(kp.publicKey, 256).endCell().beginParse())";
+}
+
 /**
  * A compiling placeholder for a resolved storage field, or null if none fits:
  * a nested struct becomes an object literal of its fields' placeholders (its
  * type is inferred from the field, so the struct needs no import), an enum its
- * first member.
+ * first member. `keyPath` leads to the public key from here, if it is in here.
  */
-function shapePlaceholder(shape: Shape, used: Set<Helper>): string | null {
+function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | null): string | null {
   switch (shape.kind) {
     case "struct": {
       const parts: string[] = [];
       for (const f of shape.fields) {
-        const v = shapePlaceholder(f.shape, used);
+        const v = shapePlaceholder(f.shape, used, keyPathIn(keyPath, f.name));
         if (v === null) return null;
         parts.push(`${ident(f.name)}: ${v}`);
       }
@@ -253,9 +265,9 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>): string | null {
     case "enum":
       return shape.member === null ? null : `${ident(shape.name)}.${ident(shape.member)}`;
     case "cell":
-      return cellPlaceholder(shape.inner, used);
+      return cellPlaceholder(shape.inner, used, keyPath);
     case "other":
-      return placeholder(shape.ty, used);
+      return keyPath ? publicKeyValue(shape.ty, used) : placeholder(shape.ty, used);
   }
 }
 
@@ -266,7 +278,7 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>): string | null {
  * scalar as a cast. Bits, whose type can't be named (see {@link HELPERS}), go
  * through a helper that returns the cell.
  */
-function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
+function cellPlaceholder(inner: Shape, used: Set<Helper>, keyPath: string[] | null): string | null {
   if (inner.kind === "other" && BITS.test(inner.ty)) {
     const zeros = zeroBits(Number(BITS.exec(inner.ty)?.[1]));
     if (zeros === null) return null;
@@ -276,11 +288,11 @@ function cellPlaceholder(inner: Shape, used: Set<Helper>): string | null {
   if (inner.kind === "struct" && inner.typeArgs === null) {
     // `.toCell()` needs the arguments, which can't be written: read the struct from zeros instead.
     const zeros = zeroBits(inner.zeroBits ?? 0);
-    if (zeros === null) return null;
+    if (zeros === null || keyPath) return null;
     used.add("placeholderStructCell");
     return `placeholderStructCell(${zeros})`;
   }
-  const value = shapePlaceholder(inner, used);
+  const value = shapePlaceholder(inner, used, keyPath);
   if (value === null) return null;
   if (inner.kind === "struct") {
     if (inner.name === "") return null;
@@ -315,8 +327,9 @@ function zeroBits(n: number): string | null {
  */
 export function namedStorageTypes(contract: Contract): string[] {
   const { structName, fields } = contract.storage;
-  if (contract.storage.absent || storageLiteral(structName, fields, {}) === null) return [];
-  if (contract.signature.wrapped && contract.signature.publicKeyField === null) return [];
+  const keyPath = contract.signature.wrapped ? contract.signature.publicKeyPath : null;
+  if (contract.storage.absent || storageLiteral(structName, fields, keyPath) === null) return [];
+  if (contract.signature.wrapped && keyPath === null) return [];
   const names = new Set<string>();
   const visitRef = (ref: TypeRef): void => {
     if (ref.declared) names.add(ref.name);

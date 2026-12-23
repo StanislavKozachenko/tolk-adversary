@@ -1,0 +1,50 @@
+enum Errors {
+    InvalidSeqno = 133
+    InvalidSubwalletId = 134
+    InvalidSignature = 135
+    Expired = 136
+    InvalidMessage = 0xFFFF
+}
+
+struct Auth {
+    publicKey: bits256
+    subwalletId: uint32
+}
+
+struct Storage {
+    seqno: uint32
+    lastRequest: uint256
+    auth: Cell<Auth>
+}
+
+fun Storage.load(): Storage {
+    return Storage.fromCell(contract.getData());
+}
+
+fun Storage.save(self) {
+    contract.setData(self.toCell());
+}
+
+// The messages come after other fields: the signature covers `queryId` and the
+// request, not `version`.
+struct Signed<T> {
+    version: uint8
+    signature: bits512
+    queryId: uint64
+    request: T
+}
+
+struct Header {
+    subwalletId: uint32
+    validUntil: uint32
+    seqno: uint32
+}
+
+struct (0x5e7a0001) Touch {
+    header: Header
+}
+
+struct (0x5e7a0002) SetLimit {
+    header: Header
+    limit: coins
+}
