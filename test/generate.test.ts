@@ -111,6 +111,30 @@ describe("generate", () => {
     expect(src).not.toContain(".fromStorage(WidgetStorage {");
   });
 
+  it.each([
+    ["a storage field that can't be synthesized", [{ name: "publicKey", ty: "uint256" }, { name: "inner", ty: "Cell<Thing>" }], "publicKey"],
+    ["no known key field", [{ name: "id", ty: "uint32" }], null],
+  ])("keeps the requests signed when the deploy is a stub: %s", (_, fields, publicKeyField) => {
+    const contract: Contract = {
+      name: "Gate",
+      schema: "1.0",
+      messages: [],
+      getters: [],
+      errors: [],
+      storage: { structName: "Storage", fields },
+      signature: { wrapped: true, publicKeyField },
+    };
+    const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Gate.gen", storageModule: "../contracts/types" });
+    expect(src).toContain("// TODO: deploy Gate with");
+    expect(src).not.toContain(".fromStorage(");
+    // The tests take a key pair from the stub, too.
+    expect(src).toContain("fun deployTarget(): (Gate, address, KeyPair) {");
+    expect(src).toContain("return (Gate.fromAddress(deployer.address), deployer.address, kp);");
+    expect(src).toContain("val (target, from, kp) = deployTarget();");
+    expect(src).toContain("crypto.sign(kp.privateKey, request)");
+    expect(src.includes("could not tell which storage field holds it")).toBe(publicKeyField === null);
+  });
+
   describe("storage shapes", () => {
     function deploy(fields: Contract["storage"]["fields"]): string {
       const contract: Contract = {

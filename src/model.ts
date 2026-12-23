@@ -487,7 +487,9 @@ class Resolver {
     const decl = name === undefined ? undefined : this.declByName.get(name);
     // A struct carrying its own opcode is a plain message, not a wrapper.
     if (decl === undefined || this.prefixOfDecl(decl) !== undefined) return false;
-    return this.rawFields(ty, this.monomorph(ty)).some(([, fty]) => this.typeStr(fty) === "bits512");
+    return this.rawFields(ty, this.monomorph(ty)).some(
+      ([, fty]) => !this.hasOwnSerializer(fty) && this.typeStr(this.resolveAlias(fty)) === "bits512",
+    );
   }
 
   /**

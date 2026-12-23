@@ -466,6 +466,34 @@ describe("resolver", () => {
     expect(src).toContain("rejects a truncated Ping body");
   });
 
+  it.each([
+    [undefined, true],
+    // Laid out by its own serializer: not known to be 512 bits of signature.
+    [{ pack: true }, false],
+  ])("takes an alias of bits512 for a signature unless it has its own serializer (%j)", (custom_pack_unpack, wrapped) => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "bitsN", n: 512 },
+      { kind: "AliasRef", alias_name: "Signature" },
+      { kind: "union", variants: [{ variant_ty_idx: 2, prefix_num: 1, prefix_len: 32 }] },
+      { kind: "StructRef", struct_name: "Signed" },
+    );
+    abi.declarations.push(
+      { kind: "alias", name: "Signature", ty_idx: 4, target_ty_idx: 3, custom_pack_unpack },
+      {
+        kind: "struct",
+        name: "Signed",
+        ty_idx: 6,
+        fields: [
+          { name: "signature", ty_idx: 4 },
+          { name: "request", ty_idx: 5 },
+        ],
+      },
+    );
+    abi.incoming_messages = [{ body_ty_idx: 6 }];
+    expect(resolveAbiObject(abi).signature.wrapped).toBe(wrapped);
+  });
+
   describe("the public key field of a signature-gated contract", () => {
     /** Resolve a contract whose storage has these fields, by name and type index. */
     function publicKeyField(fields: [string, number][]): string | null {
