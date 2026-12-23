@@ -336,13 +336,31 @@ describe("generate", () => {
       for (const bits of [0, 9, 1024]) expect(deploy(boxed(bits))).toContain("TODO: deploy Dial");
     });
 
+    it("builds any_address and cells of an enum, a string, a cell and nullables", () => {
+      const cell = (name: string, inner: Shape): Contract["storage"]["fields"][number] => ({ name, ty: "Cell", shape: { kind: "cell", inner } });
+      const other = (ty: string): Shape => ({ kind: "other", ty });
+      const src = deploy([
+        { name: "target", ty: "any_address", shape: other("any_address") },
+        cell("mode", { kind: "enum", name: "Mode", member: "Idle" }),
+        cell("text", other("string")),
+        cell("raw", other("cell")),
+        cell("limits", other("Limits?")),
+        cell("owner", other("address?")),
+      ]);
+      expect(src).toContain(
+        'Storage { target: createAddressNone(), mode: Mode.Idle.toCell(), text: ("" as string).toCell(), ' +
+          "raw: (beginCell().endCell() as cell).toCell(), limits: placeholderNullCell(), owner: placeholderNullCell() }",
+      );
+      expect(src.match(/^fun placeholderNullCell<T>\(\): Cell<T\?> \{ return \(null as T\?\)\.toCell\(\); \}$/gm)).toHaveLength(1);
+    });
+
     it.each<[string, Shape]>([
       ["bits that are not whole hex digits", { kind: "other", ty: "bits7" }],
       ["zero bits", { kind: "other", ty: "bits0" }],
       ["more bits than a cell holds", { kind: "other", ty: "bits1024" }],
       ["a cell of bits that are not whole hex digits", { kind: "cell", inner: { kind: "other", ty: "bits7" } }],
       ["an array", { kind: "other", ty: "array<uint32>" }],
-      ["a cell of an enum", { kind: "cell", inner: { kind: "enum", name: "Mode", member: "Idle" } }],
+      ["a cell of an enum without members", { kind: "cell", inner: { kind: "enum", name: "Mode", member: null } }],
       ["a cell of an alias the model can't name in source", { kind: "cell", inner: { kind: "other", ty: "map<uint32, cell>" } }],
       ["a cell of something that can't be built", { kind: "cell", inner: { kind: "other", ty: "callable" } }],
     ])("keeps the TODO deploy for %s", (_, shape) => {

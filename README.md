@@ -210,15 +210,14 @@ those were verified on the Telegram wallet (`WalletTg`) and run in CI on
   once, which is contract-specific.
 - Sends use the internal entry (`sendAny`); external-channel delivery is future
   work. Cross-channel coverage already exercises the channel separation.
-- Storage with array, tuple, `lisp_list`, `any_address` or union fields, or a
-  `bitsN` whose width is not a multiple of 4 bits, falls back to a `// TODO`
-  deploy. So does a `Cell<…>` of an enum, `string`, `cell`, a map or a nullable,
-  and a `Cell<…>` of a generic struct when a type argument is something other
-  than an integer, `coins`, `bool`, `address`, `cell`, `string`, a struct, an
-  enum, a `Cell` of these, a nullable of these or an alias of these (a map, an
-  alias with its own serializer). A `bitsN` / `bytesN` argument works when all
-  the struct holds is integers, `coins`, `bool`, bits and structs of these, in a
-  whole number of hex digits.
+- Storage with array, tuple, `lisp_list` or union fields, or a `bitsN` whose
+  width is not a multiple of 4 bits, falls back to a `// TODO` deploy. So does a
+  `Cell<…>` of a map, and a `Cell<…>` of a generic struct when a type argument
+  is something other than an integer, `coins`, `bool`, `address`, `cell`,
+  `string`, a struct, an enum, a `Cell` of these, a nullable of these or an
+  alias of these (a map, an alias with its own serializer). A `bitsN` / `bytesN`
+  argument works when all the struct holds is integers, `coins`, `bool`, bits
+  and structs of these, in a whole number of hex digits.
 - A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`
   also falls back to the `// TODO` deploy: a cell built from the alias's target
   type would compile, but with another layout than the contract's.
