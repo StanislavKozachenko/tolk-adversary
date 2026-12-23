@@ -494,6 +494,88 @@ describe("resolver", () => {
     expect(resolveAbiObject(abi).signature.wrapped).toBe(wrapped);
   });
 
+  describe("a request that is a field of a wrapper with others", () => {
+    /** Generate for a body `Envelope` with these fields, by name and type index. */
+    function generate(...fields: [string, number][]): string {
+      const abi = miniAbi();
+      abi.unique_types.push(
+        { kind: "bitsN", n: 512 }, // 3
+        { kind: "union", variants: [{ variant_ty_idx: 2, prefix_num: 1, prefix_len: 32 }] }, // 4
+        { kind: "StructRef", struct_name: "Envelope" }, // 5
+        { kind: "uintN", n: 64 }, // 6
+        { kind: "address" }, // 7
+        { kind: "nullable", inner_ty_idx: 0 }, // 8
+        { kind: "StructRef", struct_name: "Auth" }, // 9
+        { kind: "StructRef", struct_name: "Meta" }, // 10
+        { kind: "AliasRef", alias_name: "Own" }, // 11
+        { kind: "bool" }, // 12
+      );
+      abi.declarations.push(
+        { kind: "struct", name: "Envelope", ty_idx: 5, fields: fields.map(([name, ty_idx]) => ({ name, ty_idx })) },
+        { kind: "struct", name: "Auth", ty_idx: 9, fields: [{ name: "signature", ty_idx: 3 }] },
+        {
+          kind: "struct",
+          name: "Meta",
+          ty_idx: 10,
+          fields: [
+            { name: "from", ty_idx: 7 },
+            { name: "validUntil", ty_idx: 0 },
+          ],
+        },
+        { kind: "alias", name: "Own", ty_idx: 11, target_ty_idx: 0, custom_pack_unpack: { pack: true } },
+      );
+      fieldsOf(abi, 0).push({ name: "publicKey", ty_idx: 13 });
+      abi.unique_types.push({ kind: "uintN", n: 256 }); // 13
+      abi.incoming_messages = [{ body_ty_idx: 5 }];
+      return generateAdversarialTests(resolveAbiObject(abi), {
+        wrapperModule: "../wrappers/Mini.gen",
+        storageModule: "../contracts/types",
+      });
+    }
+
+    it("comes after placeholders of the fields ahead of it", () => {
+      const src = generate(["queryId", 6], ["urgent", 12], ["request", 4]);
+      expect(src).toContain("val body = beginCell().storeUint(0, 64).storeUint(0, 1).storeUint(0xffffffff, 32).endCell();");
+      expect(src).toContain("val body = beginCell().storeUint(0, 64).storeUint(0, 1).storeUint(0x1, 32).endCell();");
+      expect(src).toContain("// ahead of the message, Envelope has: queryId, urgent");
+      expect(src).not.toContain("wrapRequest");
+    });
+
+    it("is signed with what stands between the signature and it", () => {
+      const src = generate(["walletId", 0], ["signature", 3], ["meta", 10], ["request", 4]);
+      expect(src).toContain(
+        "val request = beginCell().storeAddress(address.fromWorkchainAndHash(0, 0)).storeUint(blockchain.now() + 1000, 32).storeUint(0x1, 32).endCell();",
+      );
+      expect(src).toContain("val body = beginCell().storeUint(0, 32).storeSlice(signature).storeSlice(request.beginParse()).endCell();");
+    });
+
+    it("stores wide fields in chunks storeUint takes", () => {
+      expect(generate(["signature", 3], ["other", 3], ["request", 4])).toContain(
+        "beginCell().storeUint(0, 256).storeUint(0, 256).storeUint(0x1, 32)",
+      );
+    });
+
+    it("is written as before when nothing or only the signature is ahead of it", () => {
+      expect(generate(["request", 4], ["tail", 0])).toContain("val body = beginCell().storeUint(0x1, 32).endCell();");
+      const signed = generate(["signature", 3], ["request", 4]);
+      expect(signed).toContain("val request = beginCell().storeUint(0x1, 32).endCell();");
+      expect(signed).not.toContain("ahead of the message");
+    });
+
+    it.each<[string, boolean, [string, number][]]>([
+      ["a nullable ahead of it", false, [["extra", 8], ["request", 4]]],
+      ["a field with its own serializer ahead of it", false, [["own", 11], ["request", 4]]],
+      ["a signature in a nested struct", false, [["auth", 9], ["request", 4]]],
+      ["the signature after it", true, [["request", 4], ["signature", 3]]],
+    ])("goes through a TODO stub with %s", (_, signed, fields) => {
+      const src = generate(...fields);
+      expect(src).toContain("// TODO: build the body around a request: the other fields of Envelope");
+      expect(src.match(/^fun wrapRequest\(/gm)).toHaveLength(1);
+      expect(src).toContain(signed ? "fun wrapRequest(request: cell, kp: KeyPair): cell {" : "fun wrapRequest(request: cell): cell {");
+      expect(src.match(/val body = /g)).toHaveLength(src.match(/val body = wrapRequest\(/g)?.length ?? 0);
+    });
+  });
+
   describe("the public key field of a signature-gated contract", () => {
     /** Resolve a contract whose storage has these fields, by name and type index. */
     function publicKeyField(fields: [string, number][]): string | null {

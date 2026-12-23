@@ -76,6 +76,23 @@ export interface HeaderField {
   role: HeaderRole;
 }
 
+/** A field a body has ahead of the message itself, as something that can be written. */
+export type LeadField =
+  | { kind: "signature"; name: string }
+  /** `bits` zero bits, or for a uint of a replay header the value its role asks for. */
+  | { kind: "bits"; name: string; bits: number; role: HeaderRole }
+  | { kind: "address"; name: string };
+
+export interface Envelope {
+  /** The struct the message is a field of. */
+  name: string;
+  /**
+   * What it has ahead of the message, in order; null when that can't be written
+   * (a cell or a nullable, for example) or the signature is not ahead of it.
+   */
+  lead: LeadField[] | null;
+}
+
 export interface Message {
   channel: Channel;
   name: string;
@@ -102,6 +119,11 @@ export interface Message {
    * body, so cutting the fields off does not make it malformed.
    */
   parsesWithoutFields?: true;
+  /**
+   * Set when the body has more ahead of the message than a signature, or a
+   * signature somewhere else (see {@link Envelope}).
+   */
+  envelope?: Envelope;
 }
 
 /** The storage the contract is deployed with (see {@link Abi.storageTyIdx}). */
@@ -487,9 +509,59 @@ class Resolver {
     const decl = name === undefined ? undefined : this.declByName.get(name);
     // A struct carrying its own opcode is a plain message, not a wrapper.
     if (decl === undefined || this.prefixOfDecl(decl) !== undefined) return false;
-    return this.rawFields(ty, this.monomorph(ty)).some(
-      ([, fty]) => !this.hasOwnSerializer(fty) && this.typeStr(this.resolveAlias(fty)) === "bits512",
-    );
+    return this.rawFields(ty, this.monomorph(ty)).some(([, fty]) => this.isSignature(fty));
+  }
+
+  private isSignature(ty: number): boolean {
+    return !this.hasOwnSerializer(ty) && this.typeStr(this.resolveAlias(ty)) === "bits512";
+  }
+
+  /**
+   * The {@link Envelope} of the messages in field `at` of a wrapper with these
+   * fields, as a fragment to spread into them: nothing when the message is all
+   * there is, or follows a signature alone.
+   */
+  private envelope(name: string, fields: [string, number][], at: number): { envelope?: Envelope } {
+    const before = fields.slice(0, at);
+    // The signature after the request: what it covers and where it goes depends on the contract.
+    const signedAfter = !before.some(([, fty]) => this.isSignature(fty)) && fields.slice(at + 1).some(([, fty]) => this.isSignature(fty));
+    const lead = signedAfter ? null : this.leadFields(before, true, 0);
+    if (lead?.every((f, i) => i === 0 && f.kind === "signature")) return {};
+    return { envelope: { name, lead } };
+  }
+
+  /**
+   * `fields` as something to write ahead of a message. The first `bits512` among
+   * the wrapper's own (`top`) fields is the signature; one in a nested struct
+   * may be, so zeros can't be written for it.
+   */
+  private leadFields(fields: [string, number][], top: boolean, depth: number): LeadField[] | null {
+    const out: LeadField[] = [];
+    let signed = false;
+    for (const [name, fty] of fields) {
+      if (this.hasOwnSerializer(fty)) return null;
+      const ty = this.resolveAlias(fty);
+      const kind = this.kind(ty);
+      if (!signed && this.isSignature(ty)) {
+        if (!top) return null;
+        signed = true;
+        out.push({ kind: "signature", name });
+      } else if (kind === "address") {
+        out.push({ kind: "address", name });
+      } else if (kind === "StructRef") {
+        const decl = this.declByName.get(this.structName(ty) ?? "");
+        if (depth >= 6 || decl === undefined || this.prefixOfDecl(decl) !== undefined) return null;
+        const inner = this.leadFields(this.rawFields(ty, this.monomorph(ty)), false, depth + 1);
+        if (inner === null) return null;
+        out.push(...inner);
+      } else {
+        const bits = this.zeroBits(ty, 0);
+        if (bits === null) return null;
+        // A role only means something for a number, and `now()` takes 32 bits.
+        out.push({ kind: "bits", name, bits, role: kind === "uintN" && bits >= 32 ? headerRole(name) : "other" });
+      }
+    }
+    return out;
   }
 
   /**
@@ -640,13 +712,14 @@ class Resolver {
 
       // Wrapper: expand the field(s) that resolve to a union.
       let found = false;
-      for (const [, fty] of this.rawFields(ty, mono)) {
+      const wrapperFields = this.rawFields(ty, mono);
+      wrapperFields.forEach(([, fty], i) => {
         const rty = this.resolveAlias(fty);
         if (this.kind(rty) === "union") {
-          this.expandUnion(ch, rty, out);
+          this.expandUnion(ch, rty, out, this.envelope(sname, wrapperFields, i));
           found = true;
         }
-      }
+      });
       if (!found) {
         out.push({
           channel: ch,
@@ -674,7 +747,7 @@ class Resolver {
     });
   }
 
-  private expandUnion(ch: Channel, uty: number, out: Message[]): void {
+  private expandUnion(ch: Channel, uty: number, out: Message[], envelope: { envelope?: Envelope } = {}): void {
     const variants = getArray(this.ut(uty), "variants");
     if (variants === undefined) return;
     for (const v of variants) {
@@ -695,6 +768,7 @@ class Resolver {
         header: this.headerFields(rvty, mono),
         headerOnlyParses: this.headerOnlyParses(rvty, mono),
         ...this.withoutFields(rvty, mono),
+        ...envelope,
       });
     }
   }

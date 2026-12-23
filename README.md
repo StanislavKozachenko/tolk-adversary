@@ -72,9 +72,9 @@ get fun `test adversarial: rejects a truncated InitOrderRequest body`() {
 in `fixtures/`.)
 
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
-coverage checklist from the ABI. In the two cases it can't resolve from the ABI
+coverage checklist from the ABI. In the cases it can't resolve from the ABI
 alone — a deploy it can't synthesize (array or tuple storage fields, for
-example) or an exit code it can't pin down (no recognizable error) — it leaves a
+example), a body it can't build around the request or an exit code it can't pin down (no recognizable error) — it leaves a
 `// TODO`.
 
 ## Why
@@ -140,6 +140,14 @@ request, each crafted request is signed with the
 deploy keypair so the tests reach the branch under test instead of the signature
 gate. When it is not clear which storage field holds the key, `deployTarget()` is
 a `// TODO` stub: store `kp.publicKey` there.
+
+**Requests inside a wrapper.** When the messages are a field of a wrapper struct,
+the fields ahead of that one are written too: numbers, `coins`, `bool` and bits
+as zeros, an `address` as the zero address, a `validUntil` in the future. What
+stands after the signature is signed along with the request. With anything else
+ahead of it (a cell, a nullable), or the signature after it, the tests build
+their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
+until it is filled in.
 
 ## Results on real contracts
 
