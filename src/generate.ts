@@ -11,7 +11,8 @@
  * the request, with a public key in storage) the signature is checked before the
  * opcode, so each crafted request is signed with a deploy-time keypair whose
  * public key is placed in storage; otherwise the contract would reject at the
- * signature gate instead of the branch under test.
+ * signature gate instead of the branch under test. When the storage field for the
+ * key is not known, the deploy is a `// TODO` stub.
  *
  * The deploy is synthesized best-effort from the storage schema with placeholder
  * values. When every storage field has a concrete placeholder the generated
@@ -83,7 +84,7 @@ interface Ctx {
 
 export function generateAdversarialTests(contract: Contract, opts: GenerateOptions): string {
   const ctx: Ctx = {
-    signed: contract.signature.wrapped && contract.signature.publicKeyField !== null,
+    signed: contract.signature.wrapped,
     publicKeyField: contract.signature.publicKeyField,
     titles: new Set(),
   };
@@ -142,17 +143,23 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   const overrides = ctx.signed && ctx.publicKeyField ? { [ctx.publicKeyField]: "kp.publicKey" } : {};
   const used = new Set<Helper>();
   // Without storage the wrapper's `fromStorage` takes no storage argument.
+  // A signed contract whose key field is not known would only ever see signatures it refuses.
+  const keyMissing = ctx.signed && ctx.publicKeyField === null;
   const literal = c.storage.absent ? "" : storageLiteral(structName, fields, overrides, used);
   // The helpers the literal calls, in a fixed order, ahead of the deploy.
   const helpers = HELPER_NAMES.filter((h) => used.has(h)).map((h) => HELPERS[h]);
 
-  if (literal === null) {
+  if (literal === null || keyMissing) {
     return [
-      `// TODO: deploy ${c.name} with valid initial storage (could not synthesize it from the ABI).`,
-      `fun deployTarget(): (${name}, address) {`,
+      keyMissing
+        ? `// TODO: deploy ${c.name} with kp.publicKey as the signer's key (could not tell which storage field holds it).`
+        : `// TODO: deploy ${c.name} with valid initial storage (could not synthesize it from the ABI).`,
+      ...(ctx.signed && !keyMissing ? ["// Store kp.publicKey as the signer's key: the tests sign their requests with kp."] : []),
+      `fun deployTarget(): (${name}, address${ctx.signed ? ", KeyPair" : ""}) {`,
       `    val deployer = testing.treasury("deployer");`,
+      ...(ctx.signed ? ["    val kp = crypto.generateKeyPair();"] : []),
       `    assert (false) throw 0xDEAD; // remove once deploy is implemented`,
-      `    return (${name}.fromAddress(deployer.address), deployer.address);`,
+      `    return (${name}.fromAddress(deployer.address), deployer.address${ctx.signed ? ", kp" : ""});`,
       `}`,
     ].join("\n");
   }
@@ -307,6 +314,7 @@ function zeroBits(n: number): string | null {
 export function namedStorageTypes(contract: Contract): string[] {
   const { structName, fields } = contract.storage;
   if (contract.storage.absent || storageLiteral(structName, fields, {}) === null) return [];
+  if (contract.signature.wrapped && contract.signature.publicKeyField === null) return [];
   const names = new Set<string>();
   const visitRef = (ref: TypeRef): void => {
     if (ref.declared) names.add(ref.name);
