@@ -10,6 +10,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.6.0] - 2026-12-23
+
+### Added
+
+- deploy any_address and cells of an enum, string, cell or nullable (#104)
+- find the signer's key in nested structs, cells and bits256 fields (#103)
+
+### Fixed
+
+- write the fields a wrapper has ahead of the request (#102)
+- keep signature-gated tests signed and compiling without a known key (#98)
+
+---
+
 ## [0.5.0] - 2026-12-22
 
 ### Added
