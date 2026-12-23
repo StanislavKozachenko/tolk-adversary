@@ -21,7 +21,7 @@
  */
 
 import { hasControlChar } from "./abi";
-import type { Contract, Field, HeaderField, HeaderRole, Message, Shape, TypeRef } from "./model";
+import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, Shape, TypeRef } from "./model";
 
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
@@ -95,6 +95,8 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
   out.push(header(contract));
   out.push(imports(opts, ctx));
   out.push(deployTarget(contract, ctx, ident(opts.wrapperName ?? contract.name)));
+  const unwritable = internal.find((m) => m.envelope?.lead === null)?.envelope;
+  if (unwritable) out.push(wrapRequestStub(unwritable, ctx));
   out.push(unknownOpcodeTest(contract, internal, ctx));
   for (const m of internal) {
     // Nothing to cut off a message without fields, or one that parses without them.
@@ -105,13 +107,13 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
   // only with a message that parses from the header alone).
   const headerMsg = internal.find((m) => m.headerOnlyParses && m.header !== null && m.opcode !== null);
   if (ctx.signed && headerMsg?.header) {
-    out.push(...headerFamily(contract, storeOpcode(headerMsg), headerMsg.header));
+    out.push(...headerFamily(contract, headerMsg, headerMsg.header, ctx));
   }
 
   // M2: cross-channel — an external-only opcode must be rejected on the internal entry.
   const ext = external.find((m) => m.opcode !== null && !internal.some((i) => sameOpcode(i, m)));
   if (ext !== undefined && internal.length > 0) {
-    out.push(crossChannelTest(contract, ext, ctx));
+    out.push(crossChannelTest(contract, ext, internal[0]?.envelope, ctx));
   }
 
   return out.join("\n\n") + "\n";
@@ -363,7 +365,8 @@ function unknownOpcodeTest(c: Contract, internal: Message[], ctx: Ctx): string {
   const assertion = rejectAssertion(invalidMessageCode(c));
   return testBody(
     "rejects an unknown opcode",
-    `beginCell().storeUint(0x${opcode.toString(16)}, 32).endCell()`,
+    `storeUint(0x${opcode.toString(16)}, 32)`,
+    internal[0]?.envelope,
     assertion,
     ctx,
   );
@@ -419,38 +422,79 @@ const TRUNCATED_ASSERTION = [
 function truncatedBodyTest(m: Message, ctx: Ctx): string {
   return testBody(
     `rejects a truncated ${m.name} body`,
-    `beginCell().${storeOpcode(m)}.endCell()`,
+    storeOpcode(m),
+    m.envelope,
     TRUNCATED_ASSERTION,
     ctx,
     `// opcode only; the ${m.fields.length} field(s) after it are missing`,
   );
 }
 
-/** A test that deploys, sends `requestExpr` (signed when needed), and asserts. */
+/**
+ * Where a request goes in the body: the calls that store what the envelope has
+ * ahead of the signature, and between the signature (or the start of the body)
+ * and the message. Both are empty for a message that is all of the body.
+ */
+function leadCalls(envelope: Envelope | undefined): { unsigned: string; signed: string } {
+  const lead = envelope?.lead ?? [];
+  const at = lead.findIndex((f) => f.kind === "signature");
+  return { unsigned: lead.slice(0, Math.max(at, 0)).map(storeLead).join(""), signed: lead.slice(at + 1).map(storeLead).join("") };
+}
+
+/** The calls that store a placeholder of one field ahead of a message. */
+function storeLead(f: LeadField): string {
+  if (f.kind === "address") return ".storeAddress(address.fromWorkchainAndHash(0, 0))";
+  if (f.kind === "signature") return "";
+  if (f.role !== "other") return `.storeUint(${defaultHeaderValue(f.role)}, ${f.bits})`;
+  // `storeUint` takes up to 256 bits.
+  let calls = "";
+  for (let left = f.bits; left > 0; left -= 256) calls += `.storeUint(0, ${Math.min(left, 256)})`;
+  return calls;
+}
+
+/** The function that takes the place of an envelope that can't be written, for the maintainer to complete. */
+function wrapRequestStub(envelope: Envelope, ctx: Ctx): string {
+  return [
+    `// TODO: build the body around a request: the other fields of ${envelope.name} could not be synthesized from the ABI.`,
+    ...(ctx.signed ? ["// Sign it with kp.privateKey, the way the contract checks the signature."] : []),
+    `fun wrapRequest(request: cell${ctx.signed ? ", kp: KeyPair" : ""}): cell {`,
+    "    assert (false) throw 0xDEAD; // remove once the body is built",
+    "    return request;",
+    "}",
+  ].join("\n");
+}
+
+/** The lines of a test that build `body` around the request (signed when needed) and send it. */
+function sendLines(requestExpr: string, envelope: Envelope | undefined, ctx: Ctx): string[] {
+  const lines = [`    val (target, from${ctx.signed ? ", kp" : ""}) = deployTarget();`];
+  if (envelope?.lead) lines.push(`    // ahead of the message, ${envelope.name} has: ${envelope.lead.map((f) => f.name).join(", ")}`);
+  if (envelope?.lead === null) {
+    lines.push(`    val request = ${requestExpr};`, `    val body = wrapRequest(request${ctx.signed ? ", kp" : ""});`);
+  } else if (ctx.signed) {
+    lines.push(
+      `    val request = ${requestExpr};`,
+      `    val signature = crypto.sign(kp.privateKey, request);`,
+      `    val body = beginCell()${leadCalls(envelope).unsigned}.storeSlice(signature).storeSlice(request.beginParse()).endCell();`,
+    );
+  } else {
+    lines.push(`    val body = ${requestExpr};`);
+  }
+  lines.push(`    val res = target.sendAny(from, body, { value: ${MSG_VALUE} });`);
+  return lines;
+}
+
+/** A test that deploys, sends what `storeRequest` stores (signed when needed), and asserts. */
 function testBody(
   title: string,
-  requestExpr: string,
+  storeRequest: string,
+  envelope: Envelope | undefined,
   assertion: string,
   ctx: Ctx,
   comment?: string,
 ): string {
   const lines = [`get fun \`test adversarial: ${uniqueTitle(ctx, title)}\`() {`];
   if (comment) lines.push(`    ${comment}`);
-  if (ctx.signed) {
-    lines.push(
-      `    val (target, from, kp) = deployTarget();`,
-      `    val request = ${requestExpr};`,
-      `    val signature = crypto.sign(kp.privateKey, request);`,
-      `    val body = beginCell().storeSlice(signature).storeSlice(request.beginParse()).endCell();`,
-      `    val res = target.sendAny(from, body, { value: ${MSG_VALUE} });`,
-    );
-  } else {
-    lines.push(
-      `    val (target, from) = deployTarget();`,
-      `    val body = ${requestExpr};`,
-      `    val res = target.sendAny(from, body, { value: ${MSG_VALUE} });`,
-    );
-  }
+  lines.push(...sendLines(`beginCell()${leadCalls(envelope).signed}.${storeRequest}.endCell()`, envelope, ctx));
   lines.push(`    ${assertion}`, "}");
   return lines.join("\n");
 }
@@ -469,26 +513,26 @@ function hex(n: number): string {
 }
 
 /** Header-validation tests: wrong seqno (replay), expired, wrong subwallet id. */
-function headerFamily(c: Contract, opcode: string, header: HeaderField[]): string[] {
+function headerFamily(c: Contract, m: Message, header: HeaderField[], ctx: Ctx): string[] {
   const tests: string[] = [];
   const has = (r: HeaderRole): boolean => header.some((h) => h.role === r);
 
   const seqnoErr = errorByName(c, /seqno/i);
   if (has("seqno") && seqnoErr !== null) {
     tests.push(
-      headerTest("rejects a wrong seqno (replay protection)", opcode, header, "seqno", "1", seqnoErr),
+      headerTest("rejects a wrong seqno (replay protection)", m, header, "seqno", "1", seqnoErr, ctx),
     );
   }
   const expiredErr = errorByName(c, /expir|valid.?until/i);
   if (has("validUntil") && expiredErr !== null) {
     tests.push(
-      headerTest("rejects an expired message", opcode, header, "validUntil", "blockchain.now() - 1", expiredErr),
+      headerTest("rejects an expired message", m, header, "validUntil", "blockchain.now() - 1", expiredErr, ctx),
     );
   }
   const subErr = errorByName(c, /subwallet/i);
   if (has("subwalletId") && subErr !== null) {
     tests.push(
-      headerTest("rejects a wrong subwallet id", opcode, header, "subwalletId", "1", subErr),
+      headerTest("rejects a wrong subwallet id", m, header, "subwalletId", "1", subErr, ctx),
     );
   }
   return tests;
@@ -497,32 +541,29 @@ function headerFamily(c: Contract, opcode: string, header: HeaderField[]): strin
 /** One header test: a signed request whose header has one field set to a bad value. */
 function headerTest(
   title: string,
-  opcode: string,
+  m: Message,
   header: HeaderField[],
   role: HeaderRole,
   failValue: string,
   errorCode: number,
+  ctx: Ctx,
 ): string {
   return [
     `get fun \`test adversarial: ${title}\`() {`,
-    "    val (target, from, kp) = deployTarget();",
-    `    val request = ${headerRequestExpr(opcode, header, role, failValue)};`,
-    "    val signature = crypto.sign(kp.privateKey, request);",
-    "    val body = beginCell().storeSlice(signature).storeSlice(request.beginParse()).endCell();",
-    "    val res = target.sendAny(from, body, { value: " + MSG_VALUE + " });",
+    ...sendLines(headerRequestExpr(m, header, role, failValue), m.envelope, ctx),
     `    expect(res).toHaveTx({ success: false, exitCode: ${hex(errorCode)} });`,
     "}",
   ].join("\n");
 }
 
-/** `beginCell().storeUint(opcode).storeUint(each header field)...endCell()`; `opcode` is its `storeUint(...)` call. */
+/** `beginCell().storeUint(opcode).storeUint(each header field)...endCell()`; ahead of the opcode goes what the envelope has there. */
 function headerRequestExpr(
-  opcode: string,
+  m: Message,
   header: HeaderField[],
   targetRole: HeaderRole,
   failValue: string,
 ): string {
-  const lines = ["beginCell()", `        .${opcode}`];
+  const lines = [`beginCell()${leadCalls(m.envelope).signed}`, `        .${storeOpcode(m)}`];
   for (const h of header) {
     const value = h.role === targetRole ? failValue : defaultHeaderValue(h.role);
     lines.push(`        .storeUint(${value}, ${h.bits}) // ${h.name}`);
@@ -542,10 +583,11 @@ function errorByName(c: Contract, re: RegExp): number | null {
 }
 
 /** An external-only opcode fed to the internal entry must be rejected. */
-function crossChannelTest(c: Contract, ext: Message, ctx: Ctx): string {
+function crossChannelTest(c: Contract, ext: Message, envelope: Envelope | undefined, ctx: Ctx): string {
   return testBody(
     `rejects an external-only opcode on the internal entry (${ext.name})`,
-    `beginCell().${storeOpcode(ext)}.endCell()`,
+    storeOpcode(ext),
+    envelope,
     rejectAssertion(invalidMessageCode(c)),
     ctx,
   );
