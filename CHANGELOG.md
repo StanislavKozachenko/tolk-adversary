@@ -10,6 +10,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.8.0] - 2026-12-24
+
+### Added
+
+- test that a wrong signature is rejected (#120)
+
+---
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed
