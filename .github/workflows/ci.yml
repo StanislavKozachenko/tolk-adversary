@@ -139,7 +139,7 @@ jobs:
         working-directory: e2e/counter
         run: |
           test "$(grep -c 'exit_code=100 aborted' build/test.log)" = 2
-          test "$(grep -cF 'expect(res).toHaveTx({ success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
+          test "$(grep -cF 'expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
 
       # The dial project is only worth running if its opcodes went out at 8 bits
       # and the unknown opcode avoided both of its messages.
@@ -149,7 +149,7 @@ jobs:
           grep -F 'storeUint(0xff, 8)' tests/adversarial.test.tolk
           grep -F 'storeUint(0xde, 8)' tests/adversarial.test.tolk
           grep -F 'storeUint(0xbaddc0de, 32)' tests/adversarial.test.tolk
-          test "$(grep -cF 'expect(res).toHaveTx({ success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
+          test "$(grep -cF 'expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
 
       # Nested struct, enum, bits256, Cell<T>, string, bytes8, Cell<bytes32>
       # and Cell<Box<bytes8>> (both in a cell of Hashes, next to one of cells of

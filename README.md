@@ -52,7 +52,7 @@ get fun `test adversarial: rejects an unknown opcode`() {
     val (target, from) = deployTarget();
     val body = beginCell().storeUint(0xffffffff, 32).endCell();
     val res = target.sendAny(from, body, { value: 100000000 });
-    expect(res).toHaveTx({ success: false, exitCode: 0xffff });
+    expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 0xffff });
 }
 
 get fun `test adversarial: rejects a truncated InitOrderRequest body`() {
@@ -63,7 +63,9 @@ get fun `test adversarial: rejects a truncated InitOrderRequest body`() {
     // Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract
     // rejected the message before reading its fields (a sender or state check, for example). Make
     // deployTarget() and the sender pass that check, or assert the code the contract answers with.
-    expect(res).toHaveTx({ success: false, exitCode: 9 });
+    // The placeholder storage has nothing in remaining: if the contract reads that before the
+    // message, code 9 comes from there. Put a valid value into deployTarget().
+    expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 9 });
 }
 ```
 
@@ -74,8 +76,7 @@ in `fixtures/`.)
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
 coverage checklist from the ABI. In the cases it can't resolve from the ABI
 alone — a deploy it can't synthesize (array or tuple storage fields, for
-example), a body it can't build around the request or an exit code it can't pin down (no recognizable error) — it leaves a
-`// TODO`.
+example) or a body it can't build around the request — it leaves a `// TODO`.
 
 ## Why
 
@@ -111,7 +112,7 @@ From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 
 | Family | What it sends | Applies to |
 | --- | --- | --- |
-| Unknown opcode | an opcode no message uses | every contract |
+| Unknown opcode | an opcode no message uses | every contract, unless its internal body has no opcode |
 | Truncated body | opcode only, fields missing; must fail with a cell underflow (exit code 9) | every message with fields |
 | Wrong seqno | a signed request with a stale seqno | replay-protected contracts |
 | Expired | a signed request with `validUntil` in the past | replay-protected contracts |
@@ -134,6 +135,12 @@ over `bitsN` / `bytesN`, whose arguments can't be told apart, is read from zero
 bits instead of being named. When a storage field can't be
 synthesized, `deployTarget()` degrades to a `// TODO` stub that fails its tests
 until it is filled in.
+
+Every test asserts an exit code, on the very transaction it sent, so that a
+message refused for another reason does not count. For an opcode the contract
+does not know that is the contract's own "invalid message" error (`0xFFFF`, or a
+name like `InvalidMessage` or `UNKNOWN_OP`); when the ABI has none, it is 63,
+which Tolk throws for an opcode of no message, with a comment that says so.
 
 **Signature-aware.** When the internal body is a `bits512` signature plus the
 request, each crafted request is signed with the
