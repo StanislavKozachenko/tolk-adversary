@@ -133,6 +133,7 @@ export interface Message {
   opcode: number | null;
   opcodeLen: number;
   fields: Field[];
+  /** The message has a `seqno`, or the wrapper it comes in does. */
   hasReplayHeader: boolean;
   /**
    * The leading replay header (a nested struct with a `seqno`), as an ordered
@@ -723,6 +724,13 @@ class Resolver {
     return found;
   }
 
+  /** Is there a `seqno` among the fields next to the ones that lead to a message, or in a struct there? */
+  private hasSeqnoAround(path: PathStep[]): boolean {
+    return path.some(({ fields, at }) =>
+      fields.some(([name, fty], i) => i !== at && (headerRole(name) === "seqno" || this.hasSeqno(this.resolveAlias(fty)))),
+    );
+  }
+
   /**
    * If the message starts with a replay-header struct (a nested struct carrying
    * a `seqno`) whose fields are all uints, return them in order; otherwise null.
@@ -841,8 +849,11 @@ class Resolver {
       for (const request of requests) {
         const envelope = this.envelope(sname, request.path);
         const own = this.structPrefix(request.ty);
-        if (own !== undefined) out.push({ ...this.structMessage(ch, request.ty, own), ...envelope });
-        else this.expandUnion(ch, request.ty, out, envelope);
+        const found: Message[] = [];
+        if (own !== undefined) found.push({ ...this.structMessage(ch, request.ty, own), ...envelope });
+        else this.expandUnion(ch, request.ty, found, envelope);
+        const header = this.hasSeqnoAround(request.path);
+        for (const m of found) out.push(header ? { ...m, hasReplayHeader: true } : m);
       }
       if (requests.length === 0) {
         out.push({
