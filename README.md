@@ -150,11 +150,19 @@ key, also when that is in a nested struct or a `Cell<…>` of one, or in the onl
 `uint256` field. When it is not clear which field that is, `deployTarget()` is a
 `// TODO` stub: store `kp.publicKey` there.
 
+What the signature covers is not in the ABI. The tests sign all that
+follows it, or the hash of the cell when that is a single `Cell<…>`; a contract
+that checks something else fails them at its signature check, and a comment next
+to each signature says where to change it.
+
 **Requests inside a wrapper.** When the messages are a field of a wrapper struct,
-the fields ahead of that one are written too: numbers, `coins`, `bool` and bits
+also when it is in a nested struct or a `Cell<…>` (`payload: Payload { request:
+Cell<Request> }`), the fields ahead of that one are written too: numbers, `coins`, `bool` and bits
 as zeros, an `address` as the zero address, a `validUntil` in the future. What
-stands after the signature is signed along with the request. With anything else
-ahead of it (a cell, a nullable), or the signature after it, the tests build
+stands after the signature is signed along with the request. Around a request in
+a cell of its own, the fields after it are written as well, since the contract
+reads them before the request. With anything else there (another cell, a
+nullable), or the signature after the request, the tests build
 their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
 until it is filled in.
 
@@ -205,7 +213,7 @@ fail because the contract does not fail on their messages.)
 
 No contract in this corpus exercises the signature and replay-header families;
 those were verified on the Telegram wallet (`WalletTg`) and run in CI on
-`e2e/signed`.
+`e2e/signed` and `e2e/boxed`.
 
 ## Limitations
 
@@ -242,8 +250,9 @@ those were verified on the Telegram wallet (`WalletTg`) and run in CI on
 e2e job that generates tests for the vendored Acton projects under `e2e/` and
 runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
 `e2e/counter` (32-bit opcodes, an owner address in storage), `e2e/dial`
-(8-bit opcodes, one storage field of each synthesized kind) and `e2e/signed`
-(signed requests with a replay header). Each project's
+(8-bit opcodes, one storage field of each synthesized kind), `e2e/signed`
+(signed requests with a replay header) and `e2e/boxed` (the same with the
+request in a cell of its own). Each project's
 `expected.txt` lists which generated tests pass: the counter's two truncated
 bodies do not, they stop at its owner check. The corpus job runs under acton
 1.2.0, which is what acton-contracts is written for.
