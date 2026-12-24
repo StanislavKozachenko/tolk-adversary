@@ -525,7 +525,20 @@ describe("resolver", () => {
         { kind: "alias", name: "Own", ty_idx: 11, target_ty_idx: 0, custom_pack_unpack: { pack: true } },
       );
       fieldsOf(abi, 0).push({ name: "publicKey", ty_idx: 13 });
-      abi.unique_types.push({ kind: "uintN", n: 256 }); // 13
+      abi.unique_types.push(
+        { kind: "uintN", n: 256 }, // 13
+        { kind: "StructRef", struct_name: "Payload" }, // 14
+        { kind: "cellOf", inner_ty_idx: 4 }, // 15
+        { kind: "cellOf", inner_ty_idx: 2 }, // 16
+        { kind: "StructRef", struct_name: "Sealed" }, // 17
+        { kind: "cellOf", inner_ty_idx: 17 }, // 18
+        { kind: "remaining" }, // 19
+        { kind: "cellOf", inner_ty_idx: 5 }, // 20
+      );
+      abi.declarations.push(
+        { kind: "struct", name: "Payload", ty_idx: 14, fields: [{ name: "queryId", ty_idx: 6 }, { name: "request", ty_idx: 4 }] },
+        { kind: "struct", name: "Sealed", ty_idx: 17, fields: [{ name: "signature", ty_idx: 3 }, { name: "request", ty_idx: 4 }] },
+      );
       abi.incoming_messages = [{ body_ty_idx: 5 }];
       return generateAdversarialTests(resolveAbiObject(abi), {
         wrapperModule: "../wrappers/Mini.gen",
@@ -562,7 +575,65 @@ describe("resolver", () => {
       expect(signed).not.toContain("ahead of the message");
     });
 
+    it("is found in a nested struct, with the fields around it there", () => {
+      const src = generate(["version", 0], ["signature", 3], ["payload", 14]);
+      expect(src).toContain("rejects a truncated Ping body");
+      expect(src).toContain("// ahead of the message, Envelope has: version, signature, queryId");
+      expect(src).toContain("val request = beginCell().storeUint(0, 64).storeUint(0x1, 32).endCell();");
+      expect(src).toContain("val body = beginCell().storeUint(0, 32).storeSlice(signature).storeSlice(request.beginParse()).endCell();");
+    });
+
+    it("may be one struct with an opcode instead of a union", () => {
+      const src = generate(["queryId", 6], ["request", 2]);
+      expect(src).toContain("val body = beginCell().storeUint(0, 64).storeUint(0xffffffff, 32).endCell();");
+      expect(src).toContain("val body = beginCell().storeUint(0, 64).storeUint(0x1, 32).endCell();");
+    });
+
+    it.each([
+      ["a union", 15],
+      ["a struct with an opcode", 16],
+    ])("is found in a cell of %s, with the fields on both sides of it", (_, cell) => {
+      const src = generate(["queryId", 6], ["request", cell], ["amount", 0], ["rest", 19]);
+      expect(src).toContain("// Envelope has the message in a cell, with queryId ahead of it and amount after it");
+      expect(src).toContain("val request = beginCell().storeUint(0x1, 32).endCell();");
+      expect(src).toContain("val body = beginCell().storeUint(0, 64).storeRef(request).storeUint(0, 32).endCell();");
+    });
+
+    it("is signed as all that follows the signature when it is in a cell among other fields", () => {
+      const src = generate(["signature", 3], ["queryId", 6], ["request", 15]);
+      expect(src).toContain("val signed = beginCell().storeUint(0, 64).storeRef(request).endCell();");
+      expect(src).toContain("val signature = crypto.sign(kp.privateKey, signed);");
+      expect(src).toContain("val body = beginCell().storeSlice(signature).storeSlice(signed.beginParse()).endCell();");
+    });
+
+    it("is signed by the hash of its cell when that is all that follows the signature", () => {
+      const src = generate(["walletId", 0], ["signature", 3], ["request", 15]);
+      expect(src).toContain("val signature = crypto.sign(kp.privateKey, request);");
+      expect(src).toContain("val body = beginCell().storeUint(0, 32).storeSlice(signature).storeRef(request).endCell();");
+    });
+
+    it("is signed inside the cell when the signature is there", () => {
+      const src = generate(["version", 0], ["sealed", 18]);
+      expect(src).toContain("fun deployTarget(): (Mini, address, KeyPair) {");
+      expect(src).toContain(
+        "val body = beginCell().storeUint(0, 32).storeRef(beginCell().storeSlice(signature).storeSlice(request.beginParse()).endCell()).endCell();",
+      );
+    });
+
+    it("is not looked for in a cell when there is one outside", () => {
+      const src = generate(["request", 4], ["data", 15]);
+      expect(src).toContain("val body = beginCell().storeUint(0x1, 32).endCell();");
+      expect(src.match(/rejects a truncated/g)).toHaveLength(1);
+    });
+
+    it("is not looked for forever in a struct that contains itself", () => {
+      const src = generate(["self", 5], ["next", 20]);
+      expect(src).toContain('// TODO: no "rejects an unknown opcode" test');
+    });
+
     it.each<[string, boolean, [string, number][]]>([
+      ["another cell next to its cell", false, [["request", 15], ["data", 15]]],
+      ["a signature after its cell", true, [["request", 15], ["signature", 3]]],
       ["a nullable ahead of it", false, [["extra", 8], ["request", 4]]],
       ["a field with its own serializer ahead of it", false, [["own", 11], ["request", 4]]],
       ["a signature in a nested struct", false, [["auth", 9], ["request", 4]]],

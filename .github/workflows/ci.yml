@@ -109,14 +109,15 @@ jobs:
       - name: Port the projects to acton ${{ matrix.acton }}
         if: matrix.acton != '1.2.0'
         run: |
-          sed -i "s/^acton = \"1.2.0\"$/acton = \"$ACTON\"/" e2e/counter/Acton.toml e2e/dial/Acton.toml e2e/signed/Acton.toml
+          sed -i "s/^acton = \"1.2.0\"$/acton = \"$ACTON\"/" e2e/counter/Acton.toml e2e/dial/Acton.toml e2e/signed/Acton.toml e2e/boxed/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/counter/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/dial/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/signed/Acton.toml
+          grep -Fx "acton = \"$ACTON\"" e2e/boxed/Acton.toml
           printf '\ntype bytes8 = bits64\ntype bytes32 = bits256\n' >> e2e/dial/contracts/limits.tolk
 
       # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind;
-      # signed: requests in a signature wrapper, with a replay header.
+      # signed: requests in a signature wrapper, with a replay header; boxed: the same in a cell of their own.
       # Not every generated test passes as generated, so the result of each test
       # is compared with the project's expected.txt instead of the exit status
       # (without the duration at the end of the line, whatever its unit: acton
@@ -124,7 +125,7 @@ jobs:
       # a file that does not compile has no results and fails the comparison.
       - name: Generate adversarial tests and run them under acton
         run: |
-          for project in counter:Counter dial:Dial signed:Gate; do
+          for project in counter:Counter dial:Dial signed:Gate boxed:Vault; do
             cd "$GITHUB_WORKSPACE/e2e/${project%%:*}"
             acton build --output-abi build/abi --color never
             node ../../dist/cli.js generate "build/abi/${project##*:}.json" --project . --out tests/adversarial.test.tolk
@@ -181,6 +182,16 @@ jobs:
           grep -F 'auth: Auth { publicKey: placeholderBits(beginCell().storeUint(kp.publicKey, 256).endCell().beginParse()), subwalletId: 0 }.toCell() }' tests/adversarial.test.tolk
           grep -F 'val request = beginCell().storeUint(0, 64).storeUint(0x5e7a0001, 32).endCell();' tests/adversarial.test.tolk
           test "$(grep -cF 'val body = beginCell().storeUint(0, 8).storeSlice(signature).storeSlice(request.beginParse()).endCell();' tests/adversarial.test.tolk)" = 6
+
+      # The request is in a cell of its own, with a field on both sides, all of
+      # them signed. The ABI has no error for an unknown message, so that test
+      # asks for exit code 63.
+      - name: Check the requests in a cell
+        working-directory: e2e/boxed
+        run: |
+          grep -F 'val signed = beginCell().storeUint(0, 64).storeRef(request).storeUint(0, 1).storeUint(0, 4).endCell();' tests/adversarial.test.tolk
+          test "$(grep -cF 'val body = beginCell().storeUint(0, 8).storeSlice(signature).storeSlice(signed.beginParse()).endCell();' tests/adversarial.test.tolk)" = 6
+          test "$(grep -cF 'expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 63 });' tests/adversarial.test.tolk)" = 1
 
   corpus:
     name: corpus (acton-contracts)

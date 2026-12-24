@@ -8,8 +8,9 @@
  *   - flat: each incoming entry is a message struct carrying its own `prefix`
  *     (e.g. the standard Jetton contracts);
  *   - wrapped: a single wrapper struct (possibly generic, e.g.
- *     `SignedRequest<AllowedInternalMsg>`) whose field resolves to a union whose
- *     variants are the real messages (e.g. the Telegram wallet).
+ *     `SignedRequest<AllowedInternalMsg>`) with a field that resolves to a union
+ *     whose variants are the real messages (e.g. the Telegram wallet), or to a
+ *     struct with an opcode. The field may be in a nested struct or a `Cell<…>`.
  */
 
 import {
@@ -25,6 +26,8 @@ import {
 
 /** Most struct / field nodes a storage shape may expand to before it is left unresolved. */
 const MAX_SHAPE_NODES = 2000;
+/** Most structs and cells on the way from a body to the messages in it. */
+const MAX_REQUEST_DEPTH = 6;
 /** `storeUint` writes at most 256 bits. */
 const MAX_PREFIX_LEN = 256;
 
@@ -81,21 +84,45 @@ export interface HeaderField {
   role: HeaderRole;
 }
 
-/** A field a body has ahead of the message itself, as something that can be written. */
+/** A field a body has besides the message itself, as something that can be written. */
 export type LeadField =
   | { kind: "signature"; name: string }
   /** `bits` zero bits, or for a uint of a replay header the value its role asks for. */
   | { kind: "bits"; name: string; bits: number; role: HeaderRole }
   | { kind: "address"; name: string };
 
+/** What a cell of the body has around the reference to the next one, in order. */
+export interface OuterCell {
+  before: LeadField[];
+  after: LeadField[];
+}
+
 export interface Envelope {
-  /** The struct the message is a field of. */
+  /** The struct the message is a field of, directly or further in. */
   name: string;
   /**
-   * What it has ahead of the message, in order; null when that can't be written
-   * (a cell or a nullable, for example) or the signature is not ahead of it.
+   * What stands ahead of the message in the same cell, in order; null when the
+   * envelope can't be written (it has a cell or a nullable, for example, or the
+   * signature is not ahead of the message).
    */
   lead: LeadField[] | null;
+  /** The cells around the one with the message, outermost first; absent when that one is the body itself. */
+  outer?: OuterCell[];
+}
+
+/** One struct on the way from a body to a message in it. */
+interface PathStep {
+  fields: [string, number][];
+  /** Index of the field that leads on. */
+  at: number;
+  /** That field is a `Cell<…>`: what follows is in a cell of its own. */
+  cell: boolean;
+}
+
+/** A message, or a union of them, inside a wrapper struct. */
+interface Request {
+  ty: number;
+  path: PathStep[];
 }
 
 export interface Message {
@@ -125,8 +152,8 @@ export interface Message {
    */
   parsesWithoutFields?: true;
   /**
-   * Set when the body has more ahead of the message than a signature, or a
-   * signature somewhere else (see {@link Envelope}).
+   * Set when the body has more around the message than a signature ahead of it,
+   * or a signature somewhere else (see {@link Envelope}).
    */
   envelope?: Envelope;
 }
@@ -178,7 +205,9 @@ export function resolveContract(abi: Abi): Contract {
     errors: abi.thrownErrors.map((e) => [displayErrorName(e), e.err_code]),
     storage,
     signature: {
-      wrapped: abi.incomingMessages.some((m) => r.isSignatureWrapped(m.body_ty_idx)),
+      wrapped:
+        abi.incomingMessages.some((m) => r.isSignatureWrapped(m.body_ty_idx)) ||
+        messages.some((m) => m.channel === "internal" && hasSignature(m.envelope)),
       publicKeyPath: publicKeyPath(storage),
     },
   };
@@ -210,6 +239,11 @@ function publicKeyPath(storage: StorageSchema): string[] | null {
 
   const uint256s = shapes.filter((f) => f.shape.kind === "other" && f.shape.ty === "uint256");
   return uint256s.length === 1 && uint256s[0] ? [uint256s[0].name] : null;
+}
+
+/** Is a signature among what stands around the message? */
+function hasSignature(e: Envelope | undefined): boolean {
+  return [...(e?.outer ?? []).map((o) => o.before), e?.lead ?? []].some((fields) => fields.some((f) => f.kind === "signature"));
 }
 
 /** Bit width of a `uintN` type string, or null if it is not a plain uint. */
@@ -540,33 +574,56 @@ class Resolver {
   }
 
   /**
-   * The {@link Envelope} of the messages in field `at` of a wrapper with these
-   * fields, as a fragment to spread into them: nothing when the message is all
+   * The {@link Envelope} of a message that is at the end of this path into a
+   * wrapper, as a fragment to spread into it: nothing when the message is all
    * there is, or follows a signature alone.
    */
-  private envelope(name: string, fields: [string, number][], at: number): { envelope?: Envelope } {
-    const before = fields.slice(0, at);
+  private envelope(name: string, path: PathStep[]): { envelope?: Envelope } {
+    // Put together what the structs of one cell have; a `Cell` on the way starts the next one.
+    const cells: { before: [string, number][]; after: [string, number][] }[] = [{ before: [], after: [] }];
+    for (const step of path) {
+      const cell = cells[cells.length - 1];
+      cell?.before.push(...step.fields.slice(0, step.at));
+      cell?.after.unshift(...step.fields.slice(step.at + 1));
+      if (step.cell) cells.push({ before: [], after: [] });
+    }
     // The signature after the request: what it covers and where it goes depends on the contract.
-    const signedAfter = !before.some(([, fty]) => this.isSignature(fty)) && fields.slice(at + 1).some(([, fty]) => this.isSignature(fty));
-    const lead = signedAfter ? null : this.leadFields(before, true, 0);
-    if (lead?.every((f, i) => i === 0 && f.kind === "signature")) return {};
-    return { envelope: { name, lead } };
+    const has = (fields: [string, number][]): boolean => fields.some(([, fty]) => this.isSignature(fty));
+    if (!cells.some((c) => has(c.before)) && cells.some((c) => has(c.after))) return { envelope: { name, lead: null } };
+
+    const outer: OuterCell[] = [];
+    let signed = false;
+    for (const [i, cell] of cells.entries()) {
+      const before = this.leadFields(cell.before, !signed, 0);
+      signed ||= has(cell.before);
+      if (before === null) return { envelope: { name, lead: null } };
+      if (i === cells.length - 1) {
+        if (outer.length > 0) return { envelope: { name, lead: before, outer } };
+        return before.every((f, at) => at === 0 && f.kind === "signature") ? {} : { envelope: { name, lead: before } };
+      }
+      // Unlike what follows the message in its own cell, these are read before the
+      // message is: without them the contract would not get to it.
+      const after = this.leadFields(cell.after.filter(([, fty]) => !this.readsNothing(fty)), false, 0, signed);
+      if (after === null) return { envelope: { name, lead: null } };
+      outer.push({ before, after });
+    }
+    return {};
   }
 
   /**
-   * `fields` as something to write ahead of a message. The first `bits512` among
-   * the wrapper's own (`top`) fields is the signature; one in a nested struct
-   * may be, so zeros can't be written for it.
+   * `fields` as something to write around a message. When `sign` is set, the
+   * first `bits512` among them (not in a nested struct) is the signature. One in
+   * a nested struct may be, unless there is one already (`signed`), so zeros
+   * can't be written for it.
    */
-  private leadFields(fields: [string, number][], top: boolean, depth: number): LeadField[] | null {
+  private leadFields(fields: [string, number][], sign: boolean, depth: number, signed = !sign && depth === 0): LeadField[] | null {
     const out: LeadField[] = [];
-    let signed = false;
     for (const [name, fty] of fields) {
       if (this.hasOwnSerializer(fty)) return null;
       const ty = this.resolveAlias(fty);
       const kind = this.kind(ty);
       if (!signed && this.isSignature(ty)) {
-        if (!top) return null;
+        if (!sign) return null;
         signed = true;
         out.push({ kind: "signature", name });
       } else if (kind === "address") {
@@ -574,7 +631,7 @@ class Resolver {
       } else if (kind === "StructRef") {
         const decl = this.declByName.get(this.structName(ty) ?? "");
         if (depth >= 6 || decl === undefined || this.prefixOfDecl(decl) !== undefined) return null;
-        const inner = this.leadFields(this.rawFields(ty, this.monomorph(ty)), false, depth + 1);
+        const inner = this.leadFields(this.rawFields(ty, this.monomorph(ty)), false, depth + 1, signed);
         if (inner === null) return null;
         out.push(...inner);
       } else {
@@ -585,6 +642,60 @@ class Resolver {
       }
     }
     return out;
+  }
+
+  /**
+   * The messages inside the wrapper struct at `ty`: its fields that are a union,
+   * or when it has none, those of the structs in it, and then of the cells. Unions of
+   * anything but structs with an opcode only count as a field of the wrapper
+   * itself: further in, they are data. Without any union, structs with an opcode
+   * are looked for in the same way.
+   */
+  private requests(ty: number): Request[] {
+    const unions = this.search(ty, (t, nested) => this.kind(t) === "union" && (!nested || this.hasOpcodes(t)), [], new Set());
+    if (unions.length > 0) return unions;
+    return this.search(ty, (t) => this.structPrefix(t) !== undefined, [], new Set());
+  }
+
+  private search(ty: number, wanted: (ty: number, nested: boolean) => boolean, path: PathStep[], seen: Set<number>): Request[] {
+    // Each type once: one that contains itself ends here, and so does a wide table.
+    if (seen.has(ty)) return [];
+    seen.add(ty);
+    const fields = this.rawFields(ty, this.monomorph(ty));
+    const steps = fields.map(([, fty], at) => {
+      const own = this.resolveAlias(fty);
+      const cell = this.kind(own) === "cellOf";
+      const inner = cell ? (getNum(this.ut(own), "inner_ty_idx") ?? -1) : fty;
+      return { ty: this.resolveAlias(inner), opaque: this.hasOwnSerializer(fty) || this.hasOwnSerializer(inner), step: { fields, at, cell } };
+    });
+    const nested = path.length > 0;
+    const direct = steps.filter((s) => !s.step.cell && wanted(s.ty, nested));
+    if (direct.length > 0) return direct.map((s) => ({ ty: s.ty, path: [...path, s.step] }));
+    if (path.length >= MAX_REQUEST_DEPTH) return [];
+    const into = (cell: boolean): Request[] =>
+      steps.flatMap((s): Request[] => {
+        if (s.opaque || s.step.cell !== cell) return [];
+        const further = [...path, s.step];
+        if (cell && wanted(s.ty, true)) return [{ ty: s.ty, path: further }];
+        return this.kind(s.ty) === "StructRef" && this.structPrefix(s.ty) === undefined ? this.search(s.ty, wanted, further, seen) : [];
+      });
+    // What is in a cell next to a message is more likely an argument of it.
+    const inline = into(false);
+    return inline.length > 0 ? inline : into(true);
+  }
+
+  /** The opcode of the struct at `ty`, if it is one and has one. */
+  private structPrefix(ty: number): [number, number] | undefined {
+    const name = this.structName(ty);
+    return name === undefined ? undefined : this.prefixOfDecl(this.declByName.get(name));
+  }
+
+  /** Is one of the variants of the union at `ty` a struct with an opcode? */
+  private hasOpcodes(ty: number): boolean {
+    return (getArray(this.ut(ty), "variants") ?? []).some((v) => {
+      const variant = getNum(getObject(v), "variant_ty_idx");
+      return variant !== undefined && this.structPrefix(this.resolveAlias(variant)) !== undefined;
+    });
   }
 
   /**
@@ -719,31 +830,19 @@ class Resolver {
 
       if (prefix !== undefined) {
         // Flat message: the struct carries its own opcode.
-        out.push({
-          channel: ch,
-          name: sname,
-          opcode: prefix[0],
-          opcodeLen: prefix[1],
-          fields: this.fields(ty, mono),
-          hasReplayHeader: this.hasSeqno(ty),
-          header: this.headerFields(ty, mono),
-          headerOnlyParses: this.headerOnlyParses(ty, mono),
-          ...this.withoutFields(ty, mono),
-        });
+        out.push(this.structMessage(ch, ty, prefix));
         return;
       }
 
-      // Wrapper: expand the field(s) that resolve to a union.
-      let found = false;
-      const wrapperFields = this.rawFields(ty, mono);
-      wrapperFields.forEach(([, fty], i) => {
-        const rty = this.resolveAlias(fty);
-        if (this.kind(rty) === "union") {
-          this.expandUnion(ch, rty, out, this.envelope(sname, wrapperFields, i));
-          found = true;
-        }
-      });
-      if (!found) {
+      // Wrapper: expand the messages in it.
+      const requests = this.requests(ty);
+      for (const request of requests) {
+        const envelope = this.envelope(sname, request.path);
+        const own = this.structPrefix(request.ty);
+        if (own !== undefined) out.push({ ...this.structMessage(ch, request.ty, own), ...envelope });
+        else this.expandUnion(ch, request.ty, out, envelope);
+      }
+      if (requests.length === 0) {
         out.push({
           channel: ch,
           name: sname,
@@ -768,6 +867,22 @@ class Resolver {
       header: null,
       headerOnlyParses: false,
     });
+  }
+
+  /** The message that is the struct at `ty`, which has this opcode. */
+  private structMessage(ch: Channel, ty: number, [opcode, opcodeLen]: [number, number]): Message {
+    const mono = this.monomorph(ty);
+    return {
+      channel: ch,
+      name: this.structName(ty) ?? "",
+      opcode,
+      opcodeLen,
+      fields: this.fields(ty, mono),
+      hasReplayHeader: this.hasSeqno(ty),
+      header: this.headerFields(ty, mono),
+      headerOnlyParses: this.headerOnlyParses(ty, mono),
+      ...this.withoutFields(ty, mono),
+    };
   }
 
   private expandUnion(ch: Channel, uty: number, out: Message[], envelope: { envelope?: Envelope } = {}): void {

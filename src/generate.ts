@@ -22,7 +22,7 @@
  */
 
 import { hasControlChar } from "./abi";
-import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, Shape, TypeRef } from "./model";
+import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, OuterCell, Shape, TypeRef } from "./model";
 
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
@@ -520,15 +520,21 @@ function wrapRequestStub(envelope: Envelope, ctx: Ctx): string {
   ].join("\n");
 }
 
+/** The ABI does not say what a signature covers: for the reader of a test that fails at the signature check. */
+const SIGNED_REST = "    // The signature is over all that follows it; if the contract checks it for other bytes, sign those.";
+
 /** The lines of a test that build `body` around the request (signed when needed) and send it. */
 function sendLines(requestExpr: string, envelope: Envelope | undefined, ctx: Ctx): string[] {
   const lines = [`    val (target, from${ctx.signed ? ", kp" : ""}) = deployTarget();`];
-  if (envelope?.lead) lines.push(`    // ahead of the message, ${envelope.name} has: ${envelope.lead.map((f) => f.name).join(", ")}`);
+  if (envelope?.lead) lines.push(`    // ${describeEnvelope(envelope.name, envelope.lead, envelope.outer ?? [])}`);
   if (envelope?.lead === null) {
     lines.push(`    val request = ${requestExpr};`, `    val body = wrapRequest(request${ctx.signed ? ", kp" : ""});`);
+  } else if (envelope?.outer) {
+    lines.push(...cellLines(requestExpr, envelope.lead, envelope.outer));
   } else if (ctx.signed) {
     lines.push(
       `    val request = ${requestExpr};`,
+      SIGNED_REST,
       `    val signature = crypto.sign(kp.privateKey, request);`,
       `    val body = beginCell()${leadCalls(envelope).unsigned}.storeSlice(signature).storeSlice(request.beginParse()).endCell();`,
     );
@@ -536,6 +542,52 @@ function sendLines(requestExpr: string, envelope: Envelope | undefined, ctx: Ctx
     lines.push(`    val body = ${requestExpr};`);
   }
   lines.push(`    val res = target.sendAny(from, body, { value: ${MSG_VALUE} });`);
+  return lines;
+}
+
+/** Says what a body has besides the message, for the reader of a test. */
+function describeEnvelope(name: string, lead: LeadField[], outer: OuterCell[]): string {
+  const names = (fields: LeadField[]): string => fields.map((f) => f.name).join(", ");
+  const parts = outer.map(({ before, after }) => {
+    const around = [before.length > 0 ? `${names(before)} ahead of it` : "", after.length > 0 ? `${names(after)} after it` : ""];
+    const has = around.filter((a) => a !== "").join(" and ");
+    return `a cell${has === "" ? "" : `, with ${has}`}`;
+  });
+  if (parts.length === 0) return `ahead of the message, ${name} has: ${names(lead)}`;
+  const inside = lead.length > 0 ? `; in that cell, ahead of the message: ${names(lead)}` : "";
+  return `${name} has the message in ${parts.join("; in that, in ")}${inside}`;
+}
+
+/** The lines that build `body` when the message is in a cell of its own, from the inside out. */
+function cellLines(requestExpr: string, lead: LeadField[], outer: OuterCell[]): string[] {
+  const lines = [`    val request = ${requestExpr};`];
+  let cell = "request";
+  if (lead.some((f) => f.kind === "signature")) {
+    const unsigned = leadCalls({ name: "", lead }).unsigned;
+    lines.push(SIGNED_REST, "    val signature = crypto.sign(kp.privateKey, request);");
+    cell = `beginCell()${unsigned}.storeSlice(signature).storeSlice(request.beginParse()).endCell()`;
+  }
+  for (const { before, after } of [...outer].reverse()) {
+    const { unsigned, signed } = leadCalls({ name: "", lead: before });
+    const rest = `${signed}.storeRef(${cell})${after.map(storeLead).join("")}`;
+    if (!before.some((f) => f.kind === "signature")) {
+      cell = `beginCell()${rest}.endCell()`;
+    } else if (signed === "" && after.length === 0) {
+      lines.push(
+        "    // The signature is over the hash of the cell; if the contract checks it for other bytes, sign those.",
+        `    val signature = crypto.sign(kp.privateKey, ${cell});`,
+      );
+      cell = `beginCell()${unsigned}.storeSlice(signature)${rest}.endCell()`;
+    } else {
+      lines.push(
+        SIGNED_REST,
+        `    val signed = beginCell()${rest}.endCell();`,
+        "    val signature = crypto.sign(kp.privateKey, signed);",
+      );
+      cell = `beginCell()${unsigned}.storeSlice(signature).storeSlice(signed.beginParse()).endCell()`;
+    }
+  }
+  lines.push(`    val body = ${cell};`);
   return lines;
 }
 
