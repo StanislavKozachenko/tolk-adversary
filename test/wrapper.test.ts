@@ -267,6 +267,16 @@ describe("cli: locating the wrapper", () => {
       expect(imports(generate([abi, "--project", dir])).slice(-2)).toEqual(["@contracts/types", "../contracts/b"]);
     });
 
+    it("prefers the storage file and what it imports to another file with the same names", () => {
+      const { dir, abi } = typed("versions", {
+        "contracts/a/old.tolk": "enum Mode { Old }\nstruct Limits { max: uint32 }\n",
+        "contracts/types.tolk": 'import "@contracts/v2/shared"\n// import "a/old"\nenum Mode { Idle }\nstruct Storage { id: uint32 }\n',
+        "contracts/v2/shared.tolk": 'import "../types"\nimport "limits.tolk"\n',
+        "contracts/v2/limits.tolk": "struct Limits { min: uint32 }\n",
+      });
+      expect(imports(generate([abi, "--project", dir])).slice(-2)).toEqual(["@contracts/types", "../contracts/v2/limits"]);
+    });
+
     it("generates without the import when a type is nowhere in the project", () => {
       const { dir, abi } = typed("missing", { "contracts/types.tolk": "struct Storage { id: uint32 }\n" });
       expect(imports(generate([abi, "--project", dir]))).toEqual([...acton, "../wrappers/Mini.gen", "@contracts/types"]);

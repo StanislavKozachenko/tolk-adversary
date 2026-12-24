@@ -250,9 +250,9 @@ those were verified on the Telegram wallet (`WalletTg`) and run in CI on
   does not compile (``field `Storage.p` is private``): build that storage with
   a method of the struct instead.
 - The files declaring the types a deploy names are searched for under
-  `--project` (not in `tests/`, `wrappers/`, `build/` or hidden directories). A
-  type that is not found is left without an import, and the compiler says which
-  file to add.
+  `--project` (not in `tests/`, `wrappers/`, `build/` or hidden directories), the
+  storage file and what it imports first. A type that is not found is left
+  without an import, and the compiler says which file to add.
 
 ## Development
 
