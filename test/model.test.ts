@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { generateAdversarialTests } from "../src/generate";
 import { formatSummary, resolveContract, type Contract } from "../src/model";
-import { fieldsOf, miniAbi, resolveAbiObject } from "./helpers";
+import { fieldsOf, miniAbi, resolveAbiObject, type MiniAbi } from "./helpers";
 
 function load(name: string): Contract {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -497,6 +497,10 @@ describe("resolver", () => {
   describe("a request that is a field of a wrapper with others", () => {
     /** Generate for a body `Envelope` with these fields, by name and type index. */
     function generate(...fields: [string, number][]): string {
+      return generateFor(fields);
+    }
+
+    function generateFor(fields: [string, number][], change?: (abi: MiniAbi) => void): string {
       const abi = miniAbi();
       abi.unique_types.push(
         { kind: "bitsN", n: 512 }, // 3
@@ -540,6 +544,7 @@ describe("resolver", () => {
         { kind: "struct", name: "Sealed", ty_idx: 17, fields: [{ name: "signature", ty_idx: 3 }, { name: "request", ty_idx: 4 }] },
       );
       abi.incoming_messages = [{ body_ty_idx: 5 }];
+      change?.(abi);
       return generateAdversarialTests(resolveAbiObject(abi), {
         wrapperModule: "../wrappers/Mini.gen",
         storageModule: "../contracts/types",
@@ -629,6 +634,40 @@ describe("resolver", () => {
     it("is not looked for forever in a struct that contains itself", () => {
       const src = generate(["self", 5], ["next", 20]);
       expect(src).toContain('// TODO: no "rejects an unknown opcode" test');
+    });
+
+    describe("with a replay header ahead of it", () => {
+      const errors = [
+        { kind: "enum_member", name: "Errors.InvalidSeqno", err_code: 133 },
+        { kind: "enum_member", name: "Errors.Expired", err_code: 136 },
+      ];
+      const header: [string, number][] = [["signature", 3], ["validUntil", 0], ["seqno", 0]];
+
+      it("gets the header tests, sent with a message that has no fields", () => {
+        const src = generateFor([...header, ["request", 4]], (abi) => {
+          abi.thrown_errors = errors;
+          (abi.declarations[1] as { fields: unknown[] }).fields = [];
+        });
+        const test = (title: string): string => src.split("\n\n").find((block) => block.includes(title)) ?? "";
+        expect(test("rejects a wrong seqno")).toContain(
+          "val request = beginCell().storeUint(blockchain.now() + 1000, 32).storeUint(1, 32).storeUint(0x1, 32).endCell();",
+        );
+        expect(test("rejects a wrong seqno")).toContain("exitCode: 0x85 });");
+        expect(test("rejects an expired message")).toContain(
+          "val request = beginCell().storeUint(blockchain.now() - 1, 32).storeUint(0, 32).storeUint(0x1, 32).endCell();",
+        );
+        expect(src).not.toContain("subwallet");
+      });
+
+      it("gets a TODO when every message has fields, which could fail first", () => {
+        const src = generateFor([...header, ["request", 15]], (abi) => (abi.thrown_errors = errors));
+        expect(src).toContain("// TODO: no tests for the replay header of Envelope: they need a message without fields");
+        expect(src).not.toContain("rejects a wrong seqno");
+      });
+
+      it("gets nothing when the contract has no errors for it", () => {
+        expect(generateFor([...header, ["request", 4]])).not.toContain("replay header");
+      });
     });
 
     it.each<[string, boolean, [string, number][]]>([

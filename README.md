@@ -164,7 +164,9 @@ a cell of its own, the fields after it are written as well, since the contract
 reads them before the request. With anything else there (another cell, a
 nullable), or the signature after the request, the tests build
 their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
-until it is filled in.
+until it is filled in. A replay header among these fields gets the seqno, expiry
+and subwallet tests too, sent with a message that has no fields of its own; when
+there is none, a `// TODO` says so.
 
 ## Results on real contracts
 
