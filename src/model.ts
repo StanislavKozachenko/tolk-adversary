@@ -28,6 +28,8 @@ import {
 const MAX_SHAPE_NODES = 2000;
 /** Most structs and cells on the way from a body to the messages in it. */
 const MAX_REQUEST_DEPTH = 6;
+/** Bits of the zeros that stand for `null`, an empty map or no address in a body. */
+const EMPTY_BITS: Partial<Record<string, number>> = { nullable: 1, mapKV: 1, addressOpt: 2, addressAny: 2 };
 /** `storeUint` writes at most 256 bits. */
 const MAX_PREFIX_LEN = 256;
 
@@ -102,7 +104,7 @@ export interface Envelope {
   name: string;
   /**
    * What stands ahead of the message in the same cell, in order; null when the
-   * envelope can't be written (it has a cell or a nullable, for example, or the
+   * envelope can't be written (it has another cell or a union, for example, or the
    * signature is not ahead of the message).
    */
   lead: LeadField[] | null;
@@ -635,7 +637,7 @@ class Resolver {
         if (inner === null) return null;
         out.push(...inner);
       } else {
-        const bits = this.zeroBits(ty, 0);
+        const bits = EMPTY_BITS[kind] ?? this.zeroBits(ty, 0);
         if (bits === null) return null;
         // A role only means something for a number, and `now()` takes 32 bits.
         out.push({ kind: "bits", name, bits, role: kind === "uintN" && bits >= 32 ? headerRole(name) : "other" });

@@ -158,11 +158,12 @@ to each signature says where to change it.
 **Requests inside a wrapper.** When the messages are a field of a wrapper struct,
 also when it is in a nested struct or a `Cell<…>` (`payload: Payload { request:
 Cell<Request> }`), the fields ahead of that one are written too: numbers, `coins`, `bool` and bits
-as zeros, an `address` as the zero address, a `validUntil` in the future. What
+as zeros, a nullable as `null`, a map as an empty one, an `address` as the zero
+address, a `validUntil` in the future. What
 stands after the signature is signed along with the request. Around a request in
 a cell of its own, the fields after it are written as well, since the contract
 reads them before the request. With anything else there (another cell, a
-nullable), or the signature after the request, the tests build
+union), or the signature after the request, the tests build
 their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
 until it is filled in. A replay header among these fields gets the seqno, expiry
 and subwallet tests too, sent with a message that has no fields of its own; when
