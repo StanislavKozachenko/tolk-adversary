@@ -32,6 +32,9 @@ const MAX_REQUEST_DEPTH = 6;
 const EMPTY_BITS: Partial<Record<string, number>> = { nullable: 1, mapKV: 1, addressOpt: 2, addressAny: 2 };
 /** `storeUint` writes at most 256 bits. */
 const MAX_PREFIX_LEN = 256;
+const MAX_CELL_BITS = 1023;
+const ADDRESS_BITS = 267;
+const SIGNATURE_BITS = 512;
 
 export type Channel = "internal" | "external";
 
@@ -159,6 +162,15 @@ export interface Message {
    * or a signature somewhere else (see {@link Envelope}).
    */
   envelope?: Envelope;
+  /** Set when the message comes with a signature: its wrapper has one ahead of it, or next to it. */
+  signed?: true;
+  /**
+   * What stands after the opcode of a signed message, as something to write, so
+   * that a request complete in every other way can be sent with a wrong
+   * signature. For a wrapper without a message in it, all of the body, the
+   * signature included. Absent when a field can't be written or it is too long.
+   */
+  body?: LeadField[];
 }
 
 /** The storage the contract is deployed with (see {@link Abi.storageTyIdx}). */
@@ -172,10 +184,12 @@ export interface StorageSchema {
 export interface SignatureInfo {
   /**
    * The internal body is a signature wrapper (a `bits512` signature + the
-   * request). The external one does not count: every test sends to the internal
-   * entry, which reads its own body.
+   * request). The external one does not count: it is another entry, which reads
+   * its own body (see `externalWrapped`).
    */
   wrapped: boolean;
+  /** Set when the external body is one. */
+  externalWrapped?: true;
   /**
    * Where the storage holds the signer's public key: a field's name, after those
    * of the structs (or cells of structs) it is in. Null when that is not known.
@@ -200,6 +214,8 @@ export function resolveContract(abi: Abi): Contract {
   for (const m of abi.incomingExternal) r.expand("external", m.body_ty_idx, messages);
 
   const storage = r.storageSchema(abi.storageTyIdx);
+  const wrapped = (channel: Channel, bodies: Abi["incomingMessages"]): boolean =>
+    bodies.some((m) => r.isSignatureWrapped(m.body_ty_idx)) || messages.some((m) => m.channel === channel && hasSignature(m.envelope));
   return {
     name: abi.contractName,
     schema: abi.schemaVersion,
@@ -208,9 +224,8 @@ export function resolveContract(abi: Abi): Contract {
     errors: abi.thrownErrors.map((e) => [displayErrorName(e), e.err_code]),
     storage,
     signature: {
-      wrapped:
-        abi.incomingMessages.some((m) => r.isSignatureWrapped(m.body_ty_idx)) ||
-        messages.some((m) => m.channel === "internal" && hasSignature(m.envelope)),
+      wrapped: wrapped("internal", abi.incomingMessages),
+      ...(wrapped("external", abi.incomingExternal) ? { externalWrapped: true } : {}),
       publicKeyPath: publicKeyPath(storage),
     },
   };
@@ -769,6 +784,14 @@ class Resolver {
     return fields.length > 0 && fields.every(([, fty]) => this.readsNothing(fty)) ? { parsesWithoutFields: true } : {};
   }
 
+  /** `body`, as a fragment to spread into a {@link Message}. When `sign` is set, the signature is looked for in it. */
+  private body(ty: number, mono: number[] | undefined, opcodeLen: number, sign = false): { body?: LeadField[] } {
+    const fields = this.leadFields(this.rawFields(ty, mono).filter(([, fty]) => !this.readsNothing(fty)), sign, 0);
+    if (fields === null || (sign && !fields.some((f) => f.kind === "signature"))) return {};
+    const width = (f: LeadField): number => (f.kind === "bits" ? f.bits : f.kind === "address" ? ADDRESS_BITS : SIGNATURE_BITS);
+    return fields.reduce((sum, f) => sum + width(f), opcodeLen) <= MAX_CELL_BITS ? { body: fields } : {};
+  }
+
   /**
    * Can a value of this type be read from an empty slice? True for
    * `RemainingBitsAndRefs`, `void` and a struct made of nothing else (an empty
@@ -853,9 +876,13 @@ class Resolver {
         if (own !== undefined) found.push({ ...this.structMessage(ch, request.ty, own), ...envelope });
         else this.expandUnion(ch, request.ty, found, envelope);
         const header = this.hasSeqnoAround(request.path);
-        for (const m of found) out.push(header ? { ...m, hasReplayHeader: true } : m);
+        const signed = this.isSignatureWrapped(ty) || hasSignature(envelope.envelope);
+        for (const { body, ...m } of found) {
+          out.push({ ...m, ...(header ? { hasReplayHeader: true } : {}), ...(signed ? { signed, ...(body ? { body } : {}) } : {}) });
+        }
       }
       if (requests.length === 0) {
+        const signed = this.isSignatureWrapped(ty);
         out.push({
           channel: ch,
           name: sname,
@@ -865,6 +892,7 @@ class Resolver {
           hasReplayHeader: false,
           header: null,
           headerOnlyParses: false,
+          ...(signed ? { signed, ...this.body(ty, mono, 0, true) } : {}),
         });
       }
       return;
@@ -895,6 +923,7 @@ class Resolver {
       header: this.headerFields(ty, mono),
       headerOnlyParses: this.headerOnlyParses(ty, mono),
       ...this.withoutFields(ty, mono),
+      ...this.body(ty, mono, opcodeLen),
     };
   }
 
@@ -919,6 +948,7 @@ class Resolver {
         header: this.headerFields(rvty, mono),
         headerOnlyParses: this.headerOnlyParses(rvty, mono),
         ...this.withoutFields(rvty, mono),
+        ...this.body(rvty, mono, prefix?.[1] ?? 0),
         ...envelope,
       });
     }

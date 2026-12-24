@@ -1,0 +1,7 @@
+✓ adversarial: rejects an unknown opcode
+✓ adversarial: rejects a truncated TouchInternal body
+✓ adversarial: rejects a wrong seqno (replay protection)
+✓ adversarial: rejects an expired message
+✓ adversarial: rejects an external-only opcode on the internal entry (TouchExternal)
+✓ adversarial: rejects a wrong signature
+✓ adversarial: rejects a wrong signature (external)
