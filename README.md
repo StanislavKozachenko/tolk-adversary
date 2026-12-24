@@ -142,6 +142,12 @@ does not know that is the contract's own "invalid message" error (`0xFFFF`, or a
 name like `InvalidMessage` or `UNKNOWN_OP`); when the ABI has none, it is 63,
 which Tolk throws for an opcode of no message, with a comment that says so.
 
+The seqno, expiry and subwallet tests take the code from an error named after
+the field (`InvalidSeqno`, `Expired`). The ABI only lists errors the contract
+throws, so when there is none the check may be missing altogether: the test is
+generated all the same, asserts a placeholder `0xDEAD` and fails, with a
+`// TODO`, until you put in the code the contract answers with.
+
 **Signature-aware.** When the internal body is a `bits512` signature plus the
 request, each crafted request is signed with the
 deploy keypair so the tests reach the branch under test instead of the signature
@@ -167,7 +173,8 @@ union), or the signature after the request, the tests build
 their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
 until it is filled in. A replay header among these fields gets the seqno, expiry
 and subwallet tests too, sent with a message that has no fields of its own; when
-there is none, a `// TODO` says so.
+there is none, a `// TODO` says so. The same goes for a header in the messages
+when each of them has more fields after it.
 
 ## Results on real contracts
 
@@ -216,7 +223,7 @@ fail because the contract does not fail on their messages.)
 
 No contract in this corpus exercises the signature and replay-header families;
 those were verified on the Telegram wallet (`WalletTg`) and run in CI on
-`e2e/signed` and `e2e/boxed`.
+`e2e/signed`, `e2e/boxed` and `e2e/enveloped`.
 
 ## Limitations
 
@@ -254,8 +261,11 @@ e2e job that generates tests for the vendored Acton projects under `e2e/` and
 runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
 `e2e/counter` (32-bit opcodes, an owner address in storage), `e2e/dial`
 (8-bit opcodes, one storage field of each synthesized kind), `e2e/signed`
-(signed requests with a replay header) and `e2e/boxed` (the same with the
-request in a cell of its own). Each project's
+(signed requests with a replay header), `e2e/boxed` (the same with the
+request in a cell of its own) and `e2e/enveloped` (the replay header in the
+wrapper, next to nullable, map and address fields). For the last one CI also
+drops each check from the contract in turn and expects exactly the test for it
+to fail. Each project's
 `expected.txt` lists which generated tests pass: the counter's two truncated
 bodies do not, they stop at its owner check. The corpus job runs under acton
 1.2.0, which is what acton-contracts is written for.

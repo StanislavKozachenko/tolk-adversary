@@ -109,15 +109,17 @@ jobs:
       - name: Port the projects to acton ${{ matrix.acton }}
         if: matrix.acton != '1.2.0'
         run: |
-          sed -i "s/^acton = \"1.2.0\"$/acton = \"$ACTON\"/" e2e/counter/Acton.toml e2e/dial/Acton.toml e2e/signed/Acton.toml e2e/boxed/Acton.toml
+          sed -i "s/^acton = \"1.2.0\"$/acton = \"$ACTON\"/" e2e/counter/Acton.toml e2e/dial/Acton.toml e2e/signed/Acton.toml e2e/boxed/Acton.toml e2e/enveloped/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/counter/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/dial/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/signed/Acton.toml
           grep -Fx "acton = \"$ACTON\"" e2e/boxed/Acton.toml
+          grep -Fx "acton = \"$ACTON\"" e2e/enveloped/Acton.toml
           printf '\ntype bytes8 = bits64\ntype bytes32 = bits256\n' >> e2e/dial/contracts/limits.tolk
 
       # counter: 32-bit opcodes; dial: 8-bit opcodes and a storage with one field of each synthesized kind;
-      # signed: requests in a signature wrapper, with a replay header; boxed: the same in a cell of their own.
+      # signed: requests in a signature wrapper, with a replay header; boxed: the same in a cell of their own;
+      # enveloped: with the header in the wrapper.
       # Not every generated test passes as generated, so the result of each test
       # is compared with the project's expected.txt instead of the exit status
       # (without the duration at the end of the line, whatever its unit: acton
@@ -125,7 +127,7 @@ jobs:
       # a file that does not compile has no results and fails the comparison.
       - name: Generate adversarial tests and run them under acton
         run: |
-          for project in counter:Counter dial:Dial signed:Gate boxed:Vault; do
+          for project in counter:Counter dial:Dial signed:Gate boxed:Vault enveloped:Relay; do
             cd "$GITHUB_WORKSPACE/e2e/${project%%:*}"
             acton build --output-abi build/abi --color never
             node ../../dist/cli.js generate "build/abi/${project##*:}.json" --project . --out tests/adversarial.test.tolk
@@ -192,6 +194,40 @@ jobs:
           grep -F 'val signed = beginCell().storeUint(0, 64).storeRef(request).storeUint(0, 1).storeUint(0, 4).endCell();' tests/adversarial.test.tolk
           test "$(grep -cF 'val body = beginCell().storeUint(0, 8).storeSlice(signature).storeSlice(signed.beginParse()).endCell();' tests/adversarial.test.tolk)" = 6
           test "$(grep -cF 'expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 63 });' tests/adversarial.test.tolk)" = 1
+
+      # The replay header is in the wrapper, and fields that are null, empty or
+      # no address stand on both sides of the request.
+      - name: Check the replay header in the wrapper
+        working-directory: e2e/enveloped
+        run: |
+          grep -F 'val signed = beginCell().storeUint(0, 32).storeUint(blockchain.now() + 1000, 32).storeUint(1, 32).storeUint(0, 1).storeUint(0, 1).storeRef(request).storeUint(0, 2).storeAddress(address.fromWorkchainAndHash(0, 0)).endCell();' tests/adversarial.test.tolk
+
+      # A test is worth something only if it fails when the contract lacks what
+      # it tests. Takes one check at a time out of the contract, generates the
+      # tests for it anew (its ABI no longer has the error) and expects exactly
+      # the one for that check to fail.
+      - name: Check that a missing protection fails its test
+        working-directory: e2e/enveloped
+        run: |
+          without() {
+            echo "::group::$1"
+            cp contracts/Relay.tolk build/Relay.tolk
+            sed -i "$2" contracts/Relay.tolk
+            if cmp build/Relay.tolk contracts/Relay.tolk; then exit 1; fi
+            acton build --output-abi build/abi --color never
+            node ../../dist/cli.js generate build/abi/Relay.json --project . --out tests/adversarial.test.tolk
+            acton test tests/adversarial.test.tolk --color never | tee build/test.log || true
+            cp build/Relay.tolk contracts/Relay.tolk
+            grep -E '^  (✓|✗) ' build/test.log | sed -E 's/^  //; s/ [0-9.]+[^ 0-9.]*s$//' |
+              diff -u <(sed "s/^✓ adversarial: $1/✗ adversarial: $1/" expected.txt) -
+            echo "::endgroup::"
+          }
+          without 'rejects a wrong seqno' '/throw Errors.InvalidSeqno;/d'
+          without 'rejects an expired message' '/throw Errors.Expired;/d'
+          without 'rejects a wrong subwallet id' '/throw Errors.InvalidSubwalletId;/d'
+          # With nothing to read them for, the lazy message's fields are not read.
+          without 'rejects a truncated SetLimit body' '/throw Errors.ZeroLimit;/d'
+          without 'rejects an unknown opcode' '/throw Errors.ZeroLimit;/{n;s/$/\n        else => {}/}'
 
   corpus:
     name: corpus (acton-contracts)
