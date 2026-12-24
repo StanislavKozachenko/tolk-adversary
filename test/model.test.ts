@@ -460,9 +460,13 @@ describe("resolver", () => {
     else abi.incoming_external = [{ body_ty_idx: 5 }];
 
     const contract = resolveAbiObject(abi);
-    expect(contract.signature).toEqual({ wrapped, publicKeyPath: ["pubkey"] });
+    expect(contract.signature).toEqual({ wrapped, publicKeyPath: ["pubkey"], ...(wrapped ? {} : { externalWrapped: true }) });
     const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
-    expect(src.includes("crypto.sign(")).toBe(wrapped);
+    expect(src.includes("crypto.sign(kp.privateKey, ")).toBe(wrapped);
+    expect(src.includes("rejects a wrong signature`")).toBe(wrapped);
+    expect(src.includes("rejects a wrong signature (external)`")).toBe(!wrapped);
+    // The tests of an entry without signatures leave the key pair alone.
+    expect(src.includes("val (target, from, _) = deployTarget();\n    val body = ")).toBe(!wrapped);
     expect(src).toContain("rejects a truncated Ping body");
   });
 
@@ -647,6 +651,89 @@ describe("resolver", () => {
     it("is not looked for forever in a struct that contains itself", () => {
       const src = generate(["self", 5], ["next", 20]);
       expect(src).toContain('// TODO: no "rejects an unknown opcode" test');
+    });
+
+    describe("signed with another key", () => {
+      const invalid = { kind: "enum_member", name: "Errors.InvalidSignature", err_code: 135 };
+      const wrongSignature = (src: string): string => src.slice(src.indexOf("get fun `test adversarial: rejects a wrong signature"));
+
+      it("is sent in full, with the fields of the wrapper and of the message", () => {
+        const test = wrongSignature(
+          generateFor([["signature", 3], ["validUntil", 0], ["request", 4]], (abi) => {
+            abi.thrown_errors = [invalid];
+            fieldsOf(abi, 1).push({ name: "to", ty_idx: 7 }, { name: "rest", ty_idx: 19 });
+          }),
+        );
+        expect(test).toContain("val wrong = crypto.generateKeyPair();");
+        expect(test).toContain(
+          "val request = beginCell().storeUint(blockchain.now() + 1000, 32).storeUint(0x1, 32).storeUint(0, 32).storeAddress(address.fromWorkchainAndHash(0, 0)).endCell();",
+        );
+        expect(test).toContain("val signature = crypto.sign(wrong.privateKey, request);");
+        expect(test).toContain("expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 0x87 });");
+        expect(test).not.toContain("cut off");
+      });
+
+      it.each<[string, [string, number][], string]>([
+        ["the hash of a single cell", [["signature", 3], ["request", 15]], "crypto.sign(wrong.privateKey, request);"],
+        ["what is around the cell", [["signature", 3], ["id", 0], ["request", 15]], "crypto.sign(wrong.privateKey, signed);"],
+        ["a body only the maintainer can build", [["signature", 3], ["extra", 16], ["request", 4]], "wrapRequest(request, wrong);"],
+      ])("covers %s", (_, fields, line) => {
+        expect(wrongSignature(generate(...fields))).toContain(line);
+      });
+
+      it("fails until its code is filled in when the ABI has no error for it", () => {
+        const test = wrongSignature(
+          generateFor([["signature", 3], ["request", 4]], (abi) => {
+            abi.thrown_errors = [{ kind: "enum_member", name: "Errors.NewKeySignatureIsInvalid", err_code: 149 }];
+          }),
+        );
+        expect(test).toContain("// TODO: the ABI has no error that is clearly the one for this");
+        expect(test).toContain("exitCode: 0xDEAD });");
+      });
+
+      it.each<[string, number]>([
+        ["a cell", 15],
+        ["more than a cell holds", 24],
+      ])("says that the request is cut off when a field is %s", (_, ty_idx) => {
+        const test = wrongSignature(
+          generateFor([["signature", 3], ["request", 4]], (abi) => {
+            abi.unique_types.push({ kind: "bitsN", n: 1000 });
+            fieldsOf(abi, 1).push({ name: "data", ty_idx });
+          }),
+        );
+        expect(test).toContain("// The ABI gives no complete request, so this one is cut off");
+        expect(test).toContain("val request = beginCell().storeUint(0x1, 32).endCell();");
+      });
+
+      it("is all that follows the signature when the wrapper has no message in it", () => {
+        const test = wrongSignature(generate(["version", 0], ["signature", 3], ["seqno", 0], ["to", 7]));
+        expect(test).toContain("val request = beginCell().storeUint(0, 32).storeAddress(address.fromWorkchainAndHash(0, 0)).endCell();");
+        expect(test).toContain("val body = beginCell().storeUint(0, 32).storeSlice(signature).storeSlice(request.beginParse()).endCell();");
+        expect(generate(["signature", 3], ["data", 20])).toContain('// TODO: no "rejects a wrong signature" test: the internal request');
+      });
+
+      it("may be ignored on the internal entry when the external one takes signatures too", () => {
+        const src = generateFor([["signature", 3], ["request", 4]], (abi) => {
+          abi.thrown_errors = [invalid];
+          abi.incoming_external = [{ body_ty_idx: 5 }];
+        });
+        const internal = wrongSignature(src);
+        expect(internal).toContain("if (isIgnored(res, from, target.address, state)) {");
+        expect(internal).toContain("target.sendAny(from, requestSignedWith(kp), ");
+        expect(internal).toContain("        expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 0x87 });");
+        expect(internal).toContain("expect(res).toHaveExternalVmExitCode(0x87);");
+      });
+
+      it("is left to the maintainer when only the external entry is signed and the key field is not known", () => {
+        const src = generateFor([["signature", 3], ["request", 4]], (abi) => {
+          abi.incoming_messages = [{ body_ty_idx: 2 }];
+          abi.incoming_external = [{ body_ty_idx: 5 }];
+          fieldsOf(abi, 0).splice(1);
+        });
+        expect(src).toContain('// TODO: no "rejects a wrong signature (external)" test: could not tell which storage field');
+        expect(src).toContain("Mini.fromStorage(Storage { id: 0 })");
+        expect(src).not.toContain("KeyPair");
+      });
     });
 
     describe("with a replay header ahead of it", () => {

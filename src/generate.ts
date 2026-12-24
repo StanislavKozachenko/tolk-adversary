@@ -14,6 +14,8 @@
  * public key is placed in storage; otherwise the contract would reject at the
  * signature gate instead of the branch under test. When the storage field for the
  * key is not known, the deploy is a `// TODO` stub.
+ * A request signed with another key has to be refused, on each entry that takes
+ * signed ones.
  *
  * The deploy is synthesized best-effort from the storage schema with placeholder
  * values. When every storage field has a concrete placeholder the generated
@@ -82,7 +84,10 @@ const CELL_UNDERFLOW = 9;
 const NO_SUCH_OPCODE = 63;
 
 interface Ctx {
+  /** The internal body is signed, so every request to it is. */
   signed: boolean;
+  /** `deployTarget()` stores a public key and returns the key pair: some entry takes signatures. */
+  keyed: boolean;
   publicKeyPath: string[] | null;
   /** Test titles used so far: each becomes a function name, which must be unique. */
   titles: Set<string>;
@@ -91,6 +96,7 @@ interface Ctx {
 export function generateAdversarialTests(contract: Contract, opts: GenerateOptions): string {
   const ctx: Ctx = {
     signed: contract.signature.wrapped,
+    keyed: isKeyed(contract),
     publicKeyPath: contract.signature.publicKeyPath,
     titles: new Set(),
   };
@@ -124,7 +130,18 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
     out.push(crossChannelTest(contract, ext, internal[0]?.envelope, ctx));
   }
 
+  out.push(...wrongSignatureTests(contract, internal, external, ctx));
+
   return out.join("\n\n") + "\n";
+}
+
+/**
+ * Is the contract deployed with the public key of a key pair? With signatures on
+ * the external entry only, not knowing the field for it costs the test for that
+ * entry, not the deploy the others need.
+ */
+function isKeyed(c: Contract): boolean {
+  return c.signature.wrapped || (c.signature.externalWrapped === true && c.signature.publicKeyPath !== null);
 }
 
 function header(c: Contract): string {
@@ -140,7 +157,7 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
     'import "@acton/emulation/testing"',
     'import "@acton/testing/expect"',
   ];
-  if (ctx.signed) lines.push('import "@acton/crypto"');
+  if (ctx.keyed) lines.push('import "@acton/crypto"');
   lines.push(importLine(opts.wrapperModule));
   if (opts.storageModule !== undefined) lines.push(importLine(opts.storageModule));
   for (const spec of opts.typeModules ?? []) lines.push(importLine(spec));
@@ -150,11 +167,11 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
 /** `name` is the wrapper type, already written as an identifier. */
 function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   const { structName, fields } = c.storage;
-  const keyPath = ctx.signed ? ctx.publicKeyPath : null;
+  const keyPath = ctx.keyed ? ctx.publicKeyPath : null;
   const used = new Set<Helper>();
   // Without storage the wrapper's `fromStorage` takes no storage argument.
   // A signed contract whose key field is not known would only ever see signatures it refuses.
-  const keyMissing = ctx.signed && keyPath === null;
+  const keyMissing = ctx.keyed && keyPath === null;
   const literal = c.storage.absent ? "" : storageLiteral(structName, fields, keyPath, used);
   // The helpers the literal calls, in a fixed order, ahead of the deploy.
   const helpers = HELPER_NAMES.filter((h) => used.has(h)).map((h) => HELPERS[h]);
@@ -164,17 +181,17 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
       keyMissing
         ? `// TODO: deploy ${c.name} with kp.publicKey as the signer's key (could not tell which storage field holds it).`
         : `// TODO: deploy ${c.name} with valid initial storage (could not synthesize it from the ABI).`,
-      ...(ctx.signed && !keyMissing ? ["// Store kp.publicKey as the signer's key: the tests sign their requests with kp."] : []),
-      `fun deployTarget(): (${name}, address${ctx.signed ? ", KeyPair" : ""}) {`,
+      ...(ctx.keyed && !keyMissing ? ["// Store kp.publicKey as the signer's key: the tests sign their requests with kp."] : []),
+      `fun deployTarget(): (${name}, address${ctx.keyed ? ", KeyPair" : ""}) {`,
       `    val deployer = testing.treasury("deployer");`,
-      ...(ctx.signed ? ["    val kp = crypto.generateKeyPair();"] : []),
+      ...(ctx.keyed ? ["    val kp = crypto.generateKeyPair();"] : []),
       `    assert (false) throw 0xDEAD; // remove once deploy is implemented`,
-      `    return (${name}.fromAddress(deployer.address), deployer.address${ctx.signed ? ", kp" : ""});`,
+      `    return (${name}.fromAddress(deployer.address), deployer.address${ctx.keyed ? ", kp" : ""});`,
       `}`,
     ].join("\n");
   }
 
-  if (ctx.signed) {
+  if (ctx.keyed) {
     return [
       ...helpers,
       `// Best-effort deploy synthesized from the storage schema. A keypair is created`,
@@ -342,7 +359,7 @@ function zeroBits(n: number): string | null {
  */
 export function namedStorageTypes(contract: Contract): string[] {
   const { structName, fields } = contract.storage;
-  const keyPath = contract.signature.wrapped ? contract.signature.publicKeyPath : null;
+  const keyPath = isKeyed(contract) ? contract.signature.publicKeyPath : null;
   if (contract.storage.absent || storageLiteral(structName, fields, keyPath) === null) return [];
   if (contract.signature.wrapped && keyPath === null) return [];
   const names = new Set<string>();
@@ -528,23 +545,34 @@ const SIGNED_REST = "    // The signature is over all that follows it; if the co
 
 /** The lines of a test that build `body` around the request (signed when needed) and send it. */
 function sendLines(requestExpr: string, envelope: Envelope | undefined, ctx: Ctx): string[] {
-  const lines = [`    val (target, from${ctx.signed ? ", kp" : ""}) = deployTarget();`];
-  if (envelope?.lead) lines.push(`    // ${describeEnvelope(envelope.name, envelope.lead, envelope.outer ?? [])}`);
+  return [
+    // A key pair that is there for the external entry only has no use here.
+    `    val (target, from${ctx.signed ? ", kp" : ctx.keyed ? ", _" : ""}) = deployTarget();`,
+    ...bodyLines(requestExpr, envelope, ctx.signed ? "kp" : null),
+    SEND_INTERNAL,
+  ];
+}
+
+const SEND_INTERNAL = `    val res = target.sendAny(from, body, { value: ${MSG_VALUE} });`;
+
+/** The lines that build `body` around the request, signed with the key pair in the variable `signer`, if any. */
+function bodyLines(requestExpr: string, envelope: Envelope | undefined, signer: string | null): string[] {
+  const lines: string[] = [];
+  if (envelope?.lead && envelope.name !== "") lines.push(`    // ${describeEnvelope(envelope.name, envelope.lead, envelope.outer ?? [])}`);
   if (envelope?.lead === null) {
-    lines.push(`    val request = ${requestExpr};`, `    val body = wrapRequest(request${ctx.signed ? ", kp" : ""});`);
+    lines.push(`    val request = ${requestExpr};`, `    val body = wrapRequest(request${signer === null ? "" : `, ${signer}`});`);
   } else if (envelope?.outer) {
-    lines.push(...cellLines(requestExpr, envelope.lead, envelope.outer));
-  } else if (ctx.signed) {
+    lines.push(...cellLines(requestExpr, envelope.lead, envelope.outer, signer));
+  } else if (signer !== null) {
     lines.push(
       `    val request = ${requestExpr};`,
       SIGNED_REST,
-      `    val signature = crypto.sign(kp.privateKey, request);`,
+      `    val signature = crypto.sign(${signer}.privateKey, request);`,
       `    val body = beginCell()${leadCalls(envelope).unsigned}.storeSlice(signature).storeSlice(request.beginParse()).endCell();`,
     );
   } else {
     lines.push(`    val body = ${requestExpr};`);
   }
-  lines.push(`    val res = target.sendAny(from, body, { value: ${MSG_VALUE} });`);
   return lines;
 }
 
@@ -562,12 +590,12 @@ function describeEnvelope(name: string, lead: LeadField[], outer: OuterCell[]): 
 }
 
 /** The lines that build `body` when the message is in a cell of its own, from the inside out. */
-function cellLines(requestExpr: string, lead: LeadField[], outer: OuterCell[]): string[] {
+function cellLines(requestExpr: string, lead: LeadField[], outer: OuterCell[], signer: string | null): string[] {
   const lines = [`    val request = ${requestExpr};`];
   let cell = "request";
   if (lead.some((f) => f.kind === "signature")) {
     const unsigned = leadCalls({ name: "", lead }).unsigned;
-    lines.push(SIGNED_REST, "    val signature = crypto.sign(kp.privateKey, request);");
+    lines.push(SIGNED_REST, `    val signature = crypto.sign(${signer}.privateKey, request);`);
     cell = `beginCell()${unsigned}.storeSlice(signature).storeSlice(request.beginParse()).endCell()`;
   }
   for (const { before, after } of [...outer].reverse()) {
@@ -578,14 +606,14 @@ function cellLines(requestExpr: string, lead: LeadField[], outer: OuterCell[]): 
     } else if (signed === "" && after.length === 0) {
       lines.push(
         "    // The signature is over the hash of the cell; if the contract checks it for other bytes, sign those.",
-        `    val signature = crypto.sign(kp.privateKey, ${cell});`,
+        `    val signature = crypto.sign(${signer}.privateKey, ${cell});`,
       );
       cell = `beginCell()${unsigned}.storeSlice(signature)${rest}.endCell()`;
     } else {
       lines.push(
         SIGNED_REST,
         `    val signed = beginCell()${rest}.endCell();`,
-        "    val signature = crypto.sign(kp.privateKey, signed);",
+        `    val signature = crypto.sign(${signer}.privateKey, signed);`,
       );
       cell = `beginCell()${unsigned}.storeSlice(signature).storeSlice(signed.beginParse()).endCell()`;
     }
@@ -726,6 +754,170 @@ function defaultHeaderValue(role: HeaderRole): string {
 function errorByName(c: Contract, re: RegExp): number | null {
   for (const [name, code] of c.errors) if (re.test(name)) return code;
   return null;
+}
+
+/**
+ * An error for a wrong signature, by the whole of its name (`InvalidSignature`,
+ * `ERR_WRONG_SIG`, `SignatureMismatch`). A name with more in it is about
+ * something else, a second signature (`NewKeySignatureIsInvalid`) or whether
+ * signatures are allowed at all (`SignatureDisabled`).
+ */
+const WRONG_SIGNATURE = new RegExp(
+  "^(errors?|err|e)?((invalid|wrong|bad|incorrect)(message|msg|request)?(signature|sign|sig)" +
+    "|(message|msg|request)?(signature|sign|sig)(is)?(invalid|wrong|bad|incorrect|mismatch|not(valid|match)|(check|verification)?failed))(error|err)?$",
+);
+
+function wrongSignatureCode(c: Contract): number | null {
+  const own = (name: string): string => name.slice(name.lastIndexOf(".") + 1).replace(/[^A-Za-z]/g, "").toLowerCase();
+  return c.errors.find(([name]) => WRONG_SIGNATURE.test(own(name)))?.[1] ?? null;
+}
+
+/** For each entry that takes signed requests, one that is as it should be but for the key it is signed with. */
+function wrongSignatureTests(c: Contract, internal: Message[], external: Message[], ctx: Ctx): string[] {
+  const code = wrongSignatureCode(c);
+  const out: string[] = [];
+  if (ctx.signed) {
+    const request = signedRequest(internal);
+    if (request === null) out.push(noSignedRequest("", "internal"));
+    // The error may be the one of the external entry alone.
+    else if (c.signature.externalWrapped) out.push(refusedOrIgnoredTest(request, code, ctx));
+    else {
+      const send = ["    val (target, from, _) = deployTarget();", WRONG_KEY, ...bodyLines(request.expr, request.envelope, "wrong"), SEND_INTERNAL];
+      out.push(wrongSignatureTest("rejects a wrong signature", request, send, code, failsWith, ctx));
+    }
+  }
+  if (c.signature.externalWrapped) {
+    const request = signedRequest(external);
+    if (!ctx.keyed) {
+      out.push(
+        '// TODO: no "rejects a wrong signature (external)" test: could not tell which storage field holds the signer\'s key.\n' +
+          "// Deploy the contract with a known key and send it an external message signed with another one.",
+      );
+    } else if (request === null || request.envelope?.lead === null) out.push(noSignedRequest(" (external)", "external"));
+    else {
+      const send = [
+        "    val (target, _, _) = deployTarget();",
+        WRONG_KEY,
+        ...bodyLines(request.expr, request.envelope, "wrong"),
+        "    val res = target.sendAnyExternal(body);",
+      ];
+      const assertion = (exitCode: string): string => `expect(res).toHaveExternalVmExitCode(${exitCode});`;
+      out.push(wrongSignatureTest("rejects a wrong signature (external)", request, send, code, assertion, ctx));
+    }
+  }
+  return out;
+}
+
+const WRONG_KEY = "    val wrong = crypto.generateKeyPair(); // not the key in the storage";
+
+/** The expression for a request, and where it goes. */
+interface SignedRequest {
+  expr: string;
+  envelope: Envelope | undefined;
+  /** Nothing is missing from it that the contract could read. */
+  complete: boolean;
+}
+
+/**
+ * A request with nothing wrong with it, as far as the ABI tells: a contract may
+ * look at the header, or at all of the message, before the signature. When no
+ * message can be written in full, one is cut off after its header or opcode,
+ * which is enough for a contract that checks the signature first. Null when
+ * there is no message to send at all.
+ */
+function signedRequest(messages: Message[]): SignedRequest | null {
+  const signed = messages.filter((m) => m.signed);
+  const withOpcode = signed.filter((m) => m.opcode !== null);
+  const whole = withOpcode.find((m) => m.body && m.envelope?.lead !== null) ?? withOpcode.find((m) => m.body);
+  const m = whole ?? withOpcode.find((o) => o.header) ?? withOpcode[0];
+  if (m) {
+    const fields = m.body ?? (m.header ?? []).map((h): LeadField => ({ kind: "bits", ...h }));
+    const expr = `beginCell()${leadCalls(m.envelope).signed}.${storeOpcode(m)}${fields.map(storeLead).join("")}.endCell()`;
+    return { expr, envelope: m.envelope, complete: m.body !== undefined };
+  }
+  // The wrapper is all there is: what follows the signature is the request.
+  const wrapper = signed.find((w) => w.body?.some((f) => f.kind === "signature"));
+  if (!wrapper?.body) return null;
+  const envelope: Envelope = { name: "", lead: wrapper.body };
+  return { expr: `beginCell()${leadCalls(envelope).signed}.endCell()`, envelope, complete: true };
+}
+
+function noSignedRequest(suffix: string, entry: string): string {
+  return (
+    `// TODO: no "rejects a wrong signature${suffix}" test: the ${entry} request could not be built from the ABI. Send a\n` +
+    "// complete one signed with another key than the one in the storage."
+  );
+}
+
+/** For the reader of a wrong-signature test whose request is cut off. */
+const CUT_OFF = [
+  "    // The ABI gives no complete request, so this one is cut off, which a contract that checks the",
+  "    // signature first does not notice. Exit code 9 means that it reads the fields before: send all of them.",
+];
+
+const NO_SIGNATURE_ERROR = [
+  "// TODO: the ABI has no error that is clearly the one for this, so 0xDEAD stands for its code. If the",
+  "// contract refuses the signature, assert the code it answers with. If it gets past it, the check is missing.",
+];
+
+function wrongSignatureTest(
+  title: string,
+  request: SignedRequest,
+  send: string[],
+  code: number | null,
+  assertion: (code: string) => string,
+  ctx: Ctx,
+): string {
+  const assert = code === null ? [...NO_SIGNATURE_ERROR, assertion("0xDEAD")] : [assertion(hex(code))];
+  return [
+    `get fun \`test adversarial: ${uniqueTitle(ctx, title)}\`() {`,
+    ...(request.complete ? [] : CUT_OFF),
+    ...send,
+    ...assert.map((l) => `    ${l}`),
+    "}",
+  ].join("\n");
+}
+
+/**
+ * The internal test of a contract that takes signed external messages too. Such
+ * a contract, a wallet above all, often ignores an internal message with a wrong
+ * signature, and the ABI does not say which entry an error is of. Being ignored
+ * counts only if the same request with the right signature is not.
+ */
+function refusedOrIgnoredTest(request: SignedRequest, code: number | null, ctx: Ctx): string {
+  return [
+    "fun stateHash(account: address): uint256 {",
+    "    return testing.getAccountState(account)!.storage.state.toCell().hash();",
+    "}",
+    "",
+    "// Did the contract take the message without failing, changing its state or sending anything?",
+    "fun isIgnored(res: SendResultList, from: address, target: address, stateBefore: uint256): bool {",
+    "    return res.findTransaction({ from, to: target, success: true }) != null",
+    "        && res.findTransaction({ from: target }) == null",
+    "        && stateHash(target) == stateBefore;",
+    "}",
+    "",
+    "fun requestSignedWith(signer: KeyPair): cell {",
+    ...bodyLines(request.expr, request.envelope, "signer"),
+    "    return body;",
+    "}",
+    "",
+    `get fun \`test adversarial: ${uniqueTitle(ctx, "rejects a wrong signature")}\`() {`,
+    ...(request.complete ? [] : CUT_OFF),
+    "    val (target, from, kp) = deployTarget();",
+    WRONG_KEY,
+    "    val state = stateHash(target.address);",
+    `    val res = target.sendAny(from, requestSignedWith(wrong), { value: ${MSG_VALUE} });`,
+    "    if (isIgnored(res, from, target.address, state)) {",
+    "        // A contract with a signed external entry may ignore such an internal message. That means",
+    "        // something only if the same request with the right signature is not ignored.",
+    `        val signed = target.sendAny(from, requestSignedWith(kp), { value: ${MSG_VALUE} });`,
+    "        expect(isIgnored(signed, from, target.address, state)).toBeFalse();",
+    "    } else {",
+    ...(code === null ? [...NO_SIGNATURE_ERROR, failsWith("0xDEAD")] : [failsWith(hex(code))]).map((l) => `        ${l}`),
+    "    }",
+    "}",
+  ].join("\n");
 }
 
 /** An external-only opcode fed to the internal entry must be rejected. */

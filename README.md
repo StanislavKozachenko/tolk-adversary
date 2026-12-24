@@ -12,7 +12,7 @@
 Point it at a contract's ABI (`acton build --output-abi`) and it emits a
 `*.adversarial.test.tolk` file full of the attacks every contract should
 survive — unknown opcodes, malformed bodies, replayed/expired/wrong-subwallet
-requests and cross-channel messages — each one asserted against the contract's
+requests, wrong signatures and cross-channel messages — each one asserted against the contract's
 own error codes and ready to run under `acton test`.
 
 ```console
@@ -117,6 +117,7 @@ From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 | Wrong seqno | a signed request with a stale seqno | replay-protected contracts |
 | Expired | a signed request with `validUntil` in the past | replay-protected contracts |
 | Wrong subwallet id | a signed request with a mismatched subwallet id | replay-protected contracts |
+| Wrong signature | a request signed with another key | each entry (internal, external) that takes signed requests |
 | Cross-channel | an external-only opcode on the internal entry | contracts with both channels |
 
 Each test deploys the contract through a best-effort `deployTarget()` synthesized
@@ -142,8 +143,9 @@ does not know that is the contract's own "invalid message" error (`0xFFFF`, or a
 name like `InvalidMessage` or `UNKNOWN_OP`); when the ABI has none, it is 63,
 which Tolk throws for an opcode of no message, with a comment that says so.
 
-The seqno, expiry and subwallet tests take the code from an error named after
-the field (`InvalidSeqno`, `Expired`). The ABI only lists errors the contract
+The seqno, expiry, subwallet and signature tests take the code from an error
+named after what is wrong (`InvalidSeqno`, `Expired`, `InvalidSignature`,
+`ERR_WRONG_SIG`). The ABI only lists errors the contract
 throws, so when there is none the check may be missing altogether: the test is
 generated all the same, asserts a placeholder `0xDEAD` and fails, with a
 `// TODO`, until you put in the code the contract answers with.
@@ -160,6 +162,18 @@ What the signature covers is not in the ABI. The tests sign all that
 follows it, or the hash of the cell when that is a single `Cell<…>`; a contract
 that checks something else fails them at its signature check, and a comment next
 to each signature says where to change it.
+
+**Wrong signatures.** One more request is signed with a second keypair and is
+otherwise as it should be (the replay header included, for contracts that look at
+it before the signature), so that only the signature check can refuse it. When a
+field of every message can't be written (a `cell`, for example), the request is
+cut off after its header or opcode, and a comment says so: a contract that checks
+the signature first does not notice, one that reads the fields first answers with
+exit code 9 and the test fails. A contract that takes signed requests on the
+external entry gets a test there too. If it takes them on both, the internal test
+also passes when the message is ignored, as wallets do: nothing fails, nothing is
+sent and the state stays the same, while the same request with the right
+signature is not ignored.
 
 **Requests inside a wrapper.** When the messages are a field of a wrapper struct,
 also when it is in a nested struct or a `Cell<…>` (`payload: Payload { request:
@@ -223,7 +237,7 @@ fail because the contract does not fail on their messages.)
 
 No contract in this corpus exercises the signature and replay-header families;
 those were verified on the Telegram wallet (`WalletTg`) and run in CI on
-`e2e/signed`, `e2e/boxed` and `e2e/enveloped`.
+`e2e/signed`, `e2e/boxed`, `e2e/enveloped` and `e2e/wallet`.
 
 ## Limitations
 
@@ -233,8 +247,9 @@ those were verified on the Telegram wallet (`WalletTg`) and run in CI on
   emitted as `// TODO`.
 - Full double-spend replay isn't generated — it needs a request that succeeds
   once, which is contract-specific.
-- Sends use the internal entry (`sendAny`); external-channel delivery is future
-  work. Cross-channel coverage already exercises the channel separation.
+- Only the wrong-signature test is sent to the external entry; the others use the
+  internal one (`sendAny`). Cross-channel coverage already exercises the channel
+  separation.
 - Storage with array, tuple, `lisp_list` or union fields, or a `bitsN` whose
   width is not a multiple of 4 bits, falls back to a `// TODO` deploy. So does a
   `Cell<…>` of a map, and a `Cell<…>` of a generic struct when a type argument
@@ -262,10 +277,11 @@ runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
 `e2e/counter` (32-bit opcodes, an owner address in storage), `e2e/dial`
 (8-bit opcodes, one storage field of each synthesized kind), `e2e/signed`
 (signed requests with a replay header), `e2e/boxed` (the same with the
-request in a cell of its own) and `e2e/enveloped` (the replay header in the
-wrapper, next to nullable, map and address fields). For the last one CI also
-drops each check from the contract in turn and expects exactly the test for it
-to fail. Each project's
+request in a cell of its own), `e2e/enveloped` (the replay header in the
+wrapper, next to nullable, map and address fields) and `e2e/wallet` (signed
+requests on both entries). For the last two CI also drops checks from the
+contract in turn (each one of `e2e/enveloped`, both signature checks of
+`e2e/wallet`) and expects exactly the test for it to fail. Each project's
 `expected.txt` lists which generated tests pass: the counter's two truncated
 bodies do not, they stop at its owner check. The corpus job runs under acton
 1.2.0, which is what acton-contracts is written for.

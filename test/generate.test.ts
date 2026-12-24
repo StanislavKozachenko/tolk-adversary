@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { loadAbi } from "../src/abi";
 import { generateAdversarialTests, namedStorageTypes, type GenerateOptions } from "../src/generate";
 import { resolveContract, type Contract, type Field, type Message, type Shape, type TypeRef } from "../src/model";
+import { loadFixture } from "./helpers";
 
 function gen(name: string, opts?: Partial<GenerateOptions>): string {
   const path = fileURLToPath(new URL(`../fixtures/${name}.json`, import.meta.url));
@@ -84,6 +85,23 @@ describe("generate", () => {
     expect(src).toContain("exitCode: 0x86");
     // Cross-channel: an external-only opcode on the internal entry.
     expect(src).toContain("rejects an external-only opcode on the internal entry");
+  });
+
+  it.each([
+    ["Errors.InvalidSignature", true],
+    ["ERROR_INVALID_SIGNATURE", true],
+    ["ERR_WRONG_SIG", true],
+    ["BadSignature", true],
+    ["Errors.SignatureMismatch", true],
+    ["signature_is_invalid", true],
+    ["SignatureCheckFailed", true],
+    ["SignatureDisabled", false],
+    ["NewKeySignatureIsInvalid", false],
+    ["InvalidSigner", false],
+  ])("takes %s for the error of a wrong signature: %s", (name, taken) => {
+    const contract = { ...loadFixture("WalletTg"), errors: [[name, 77]] as [string, number][] };
+    const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/WalletTg.gen", storageModule: "../contracts/storage" });
+    expect(src).toContain(`toHaveExternalVmExitCode(${taken ? "0x4d" : "0xDEAD"});`);
   });
 
   it("emits no replay-header or cross-channel tests for a plain contract (JettonMinter)", () => {

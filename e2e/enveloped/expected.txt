@@ -3,3 +3,4 @@
 ✓ adversarial: rejects a wrong seqno (replay protection)
 ✓ adversarial: rejects an expired message
 ✓ adversarial: rejects a wrong subwallet id
+✓ adversarial: rejects a wrong signature
