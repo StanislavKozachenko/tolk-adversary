@@ -87,8 +87,8 @@ export interface HeaderField {
 /** A field a body has besides the message itself, as something that can be written. */
 export type LeadField =
   | { kind: "signature"; name: string }
-  /** `bits` zero bits, or for a uint of a replay header the value its role asks for. */
-  | { kind: "bits"; name: string; bits: number; role: HeaderRole }
+  /** `bits` zero bits, or for a uint of a replay header `value` or the one its role asks for. */
+  | { kind: "bits"; name: string; bits: number; role: HeaderRole; value?: string }
   | { kind: "address"; name: string };
 
 /** What a cell of the body has around the reference to the next one, in order. */

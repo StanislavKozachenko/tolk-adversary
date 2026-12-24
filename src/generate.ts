@@ -114,6 +114,8 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
   const headerMsg = internal.find((m) => m.headerOnlyParses && m.header !== null && m.opcode !== null);
   if (ctx.signed && headerMsg?.header) {
     out.push(...headerFamily(contract, headerMsg, headerMsg.header, ctx));
+  } else if (ctx.signed) {
+    out.push(...wrapperHeaderFamily(contract, internal, ctx));
   }
 
   // M2: cross-channel — an external-only opcode must be rejected on the internal entry.
@@ -501,6 +503,7 @@ function leadCalls(envelope: Envelope | undefined): { unsigned: string; signed: 
 function storeLead(f: LeadField): string {
   if (f.kind === "address") return ".storeAddress(address.fromWorkchainAndHash(0, 0))";
   if (f.kind === "signature") return "";
+  if (f.value !== undefined) return `.storeUint(${f.value}, ${f.bits})`;
   if (f.role !== "other") return `.storeUint(${defaultHeaderValue(f.role)}, ${f.bits})`;
   // `storeUint` takes up to 256 bits.
   let calls = "";
@@ -620,48 +623,68 @@ function hex(n: number): string {
   return n < 0 ? `-0x${(-n).toString(16)}` : `0x${n.toString(16)}`;
 }
 
+/** What is sent in each header-validation test, and the names of the error it asks for. */
+const HEADER_CASES: { role: HeaderRole; title: string; value: string; error: RegExp }[] = [
+  { role: "seqno", title: "rejects a wrong seqno (replay protection)", value: "1", error: /seqno/i },
+  { role: "validUntil", title: "rejects an expired message", value: "blockchain.now() - 1", error: /expir|valid.?until/i },
+  { role: "subwalletId", title: "rejects a wrong subwallet id", value: "1", error: /subwallet/i },
+];
+
 /** Header-validation tests: wrong seqno (replay), expired, wrong subwallet id. */
 function headerFamily(c: Contract, m: Message, header: HeaderField[], ctx: Ctx): string[] {
-  const tests: string[] = [];
-  const has = (r: HeaderRole): boolean => header.some((h) => h.role === r);
+  return HEADER_CASES.flatMap(({ role, title, value, error }) => {
+    const code = errorByName(c, error);
+    if (code === null || !header.some((h) => h.role === role)) return [];
+    return [headerTest(title, sendLines(headerRequestExpr(m, header, role, value), m.envelope, ctx), code)];
+  });
+}
 
-  const seqnoErr = errorByName(c, /seqno/i);
-  if (has("seqno") && seqnoErr !== null) {
-    tests.push(
-      headerTest("rejects a wrong seqno (replay protection)", m, header, "seqno", "1", seqnoErr, ctx),
-    );
+/**
+ * The same tests for a replay header that is not in the messages but ahead of
+ * them in the wrapper. The message has to be one that is complete as its opcode
+ * alone: with missing fields, the contract might fail on those instead.
+ */
+function wrapperHeaderFamily(c: Contract, internal: Message[], ctx: Ctx): string[] {
+  const envelope = internal.find((m) => m.envelope && envelopeRoles(m.envelope).includes("seqno"))?.envelope;
+  if (!envelope) return [];
+  const cases = HEADER_CASES.flatMap(({ role, title, value, error }) => {
+    const code = errorByName(c, error);
+    return code !== null && envelopeRoles(envelope).includes(role) ? [{ role, title, value, code }] : [];
+  });
+  if (cases.length === 0) return [];
+  const m = internal.find((i) => i.envelope?.name === envelope.name && i.opcode !== null && (i.fields.length === 0 || i.parsesWithoutFields));
+  if (!m?.envelope) {
+    return [
+      `// TODO: no tests for the replay header of ${envelope.name}: they need a message without fields, to fail on the header and\n` +
+        "// on nothing else. Send a complete message with a wrong value in each header field instead.",
+    ];
   }
-  const expiredErr = errorByName(c, /expir|valid.?until/i);
-  if (has("validUntil") && expiredErr !== null) {
-    tests.push(
-      headerTest("rejects an expired message", m, header, "validUntil", "blockchain.now() - 1", expiredErr, ctx),
-    );
-  }
-  const subErr = errorByName(c, /subwallet/i);
-  if (has("subwalletId") && subErr !== null) {
-    tests.push(
-      headerTest("rejects a wrong subwallet id", m, header, "subwalletId", "1", subErr, ctx),
-    );
-  }
-  return tests;
+  const own = m.envelope;
+  return cases.map(({ role, title, value, code }) => {
+    const bad = withHeaderValue(own, role, value);
+    return headerTest(title, sendLines(`beginCell()${leadCalls(bad).signed}.${storeOpcode(m)}.endCell()`, bad, ctx), code);
+  });
+}
+
+/** The roles of the fields around a message, in all of its cells. */
+function envelopeRoles(e: Envelope): HeaderRole[] {
+  const fields = [...(e.outer ?? []).flatMap((o) => [...o.before, ...o.after]), ...(e.lead ?? [])];
+  return fields.flatMap((f) => (f.kind === "bits" ? [f.role] : []));
+}
+
+/** The envelope with this value in the fields that have this role. */
+function withHeaderValue(e: Envelope, role: HeaderRole, value: string): Envelope {
+  const set = (fields: LeadField[]): LeadField[] => fields.map((f) => (f.kind === "bits" && f.role === role ? { ...f, value } : f));
+  return {
+    ...e,
+    lead: e.lead && set(e.lead),
+    ...(e.outer ? { outer: e.outer.map((o) => ({ before: set(o.before), after: set(o.after) })) } : {}),
+  };
 }
 
 /** One header test: a signed request whose header has one field set to a bad value. */
-function headerTest(
-  title: string,
-  m: Message,
-  header: HeaderField[],
-  role: HeaderRole,
-  failValue: string,
-  errorCode: number,
-  ctx: Ctx,
-): string {
-  return [
-    `get fun \`test adversarial: ${title}\`() {`,
-    ...sendLines(headerRequestExpr(m, header, role, failValue), m.envelope, ctx),
-    `    ${failsWith(hex(errorCode))}`,
-    "}",
-  ].join("\n");
+function headerTest(title: string, send: string[], errorCode: number): string {
+  return [`get fun \`test adversarial: ${title}\`() {`, ...send, `    ${failsWith(hex(errorCode))}`, "}"].join("\n");
 }
 
 /** `beginCell().storeUint(opcode).storeUint(each header field)...endCell()`; ahead of the opcode goes what the envelope has there. */
