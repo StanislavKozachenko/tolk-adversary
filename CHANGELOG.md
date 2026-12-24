@@ -10,6 +10,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.7.0] - 2026-12-24
+
+### Added
+
+- write null, an empty map and no address around a request (#112)
+- write the replay tests for a header in the wrapper (#110)
+- find requests in a nested struct or a cell of the wrapper (#108)
+
+### Fixed
+
+- assert the exit code of the sent message in every test (#106)
+
+---
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
