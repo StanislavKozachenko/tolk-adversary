@@ -501,6 +501,13 @@ describe("resolver", () => {
     }
 
     function generateFor(fields: [string, number][], change?: (abi: MiniAbi) => void): string {
+      return generateAdversarialTests(resolve(fields, change), {
+        wrapperModule: "../wrappers/Mini.gen",
+        storageModule: "../contracts/types",
+      });
+    }
+
+    function resolve(fields: [string, number][], change?: (abi: MiniAbi) => void): Contract {
       const abi = miniAbi();
       abi.unique_types.push(
         { kind: "bitsN", n: 512 }, // 3
@@ -548,10 +555,7 @@ describe("resolver", () => {
       );
       abi.incoming_messages = [{ body_ty_idx: 5 }];
       change?.(abi);
-      return generateAdversarialTests(resolveAbiObject(abi), {
-        wrapperModule: "../wrappers/Mini.gen",
-        storageModule: "../contracts/types",
-      });
+      return resolveAbiObject(abi);
     }
 
     it("comes after placeholders of the fields ahead of it", () => {
@@ -666,6 +670,15 @@ describe("resolver", () => {
           "val request = beginCell().storeUint(blockchain.now() - 1, 32).storeUint(0, 32).storeUint(0x1, 32).endCell();",
         );
         expect(src).not.toContain("subwallet");
+      });
+
+      it.each<[string, boolean, [string, number][]]>([
+        ["in the wrapper", true, [...header, ["request", 4]]],
+        ["next to the cell with the message", true, [["request", 15], ["seqno", 0]]],
+        ["next to a cell the tests can't write", true, [["seqno", 0], ["extra", 16], ["request", 4]]],
+        ["nowhere", false, [["signature", 3], ["validUntil", 0], ["request", 4]]],
+      ])("is shown by inspect: %s", (_, shown, fields) => {
+        expect(formatSummary(resolve(fields)).includes("Ping  [replay-header]")).toBe(shown);
       });
 
       it("gets a TODO when every message has fields, which could fail first", () => {
