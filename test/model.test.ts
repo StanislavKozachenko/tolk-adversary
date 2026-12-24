@@ -538,6 +538,9 @@ describe("resolver", () => {
         { kind: "cellOf", inner_ty_idx: 17 }, // 18
         { kind: "remaining" }, // 19
         { kind: "cellOf", inner_ty_idx: 5 }, // 20
+        { kind: "mapKV", key_ty_idx: 0, value_ty_idx: 0 }, // 21
+        { kind: "addressOpt" }, // 22
+        { kind: "addressAny" }, // 23
       );
       abi.declarations.push(
         { kind: "struct", name: "Payload", ty_idx: 14, fields: [{ name: "queryId", ty_idx: 6 }, { name: "request", ty_idx: 4 }] },
@@ -565,6 +568,12 @@ describe("resolver", () => {
         "val request = beginCell().storeAddress(address.fromWorkchainAndHash(0, 0)).storeUint(blockchain.now() + 1000, 32).storeUint(0x1, 32).endCell();",
       );
       expect(src).toContain("val body = beginCell().storeUint(0, 32).storeSlice(signature).storeSlice(request.beginParse()).endCell();");
+    });
+
+    it("comes after null, an empty map and no address", () => {
+      expect(generate(["extra", 8], ["dict", 21], ["to", 22], ["any", 23], ["request", 4])).toContain(
+        "val body = beginCell().storeUint(0, 1).storeUint(0, 1).storeUint(0, 2).storeUint(0, 2).storeUint(0x1, 32).endCell();",
+      );
     });
 
     it("stores wide fields in chunks storeUint takes", () => {
@@ -673,7 +682,7 @@ describe("resolver", () => {
     it.each<[string, boolean, [string, number][]]>([
       ["another cell next to its cell", false, [["request", 15], ["data", 15]]],
       ["a signature after its cell", true, [["request", 15], ["signature", 3]]],
-      ["a nullable ahead of it", false, [["extra", 8], ["request", 4]]],
+      ["a cell ahead of it", false, [["extra", 16], ["request", 4]]],
       ["a field with its own serializer ahead of it", false, [["own", 11], ["request", 4]]],
       ["a signature in a nested struct", false, [["auth", 9], ["request", 4]]],
       ["the signature after it", true, [["request", 4], ["signature", 3]]],
