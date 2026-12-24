@@ -10,6 +10,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.7.1] - 2026-12-24
+
+### Fixed
+
+- look for a deploy's types in the storage file's imports first (#118)
+- show a replay header of the wrapper in inspect (#116)
+- write the replay tests when the ABI has no error for them (#114)
+
+---
+
 ## [0.7.0] - 2026-12-24
 
 ### Added
