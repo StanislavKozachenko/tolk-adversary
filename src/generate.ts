@@ -633,9 +633,8 @@ const HEADER_CASES: { role: HeaderRole; title: string; value: string; error: Reg
 /** Header-validation tests: wrong seqno (replay), expired, wrong subwallet id. */
 function headerFamily(c: Contract, m: Message, header: HeaderField[], ctx: Ctx): string[] {
   return HEADER_CASES.flatMap(({ role, title, value, error }) => {
-    const code = errorByName(c, error);
-    if (code === null || !header.some((h) => h.role === role)) return [];
-    return [headerTest(title, sendLines(headerRequestExpr(m, header, role, value), m.envelope, ctx), code)];
+    if (!header.some((h) => h.role === role)) return [];
+    return [headerTest(title, sendLines(headerRequestExpr(m, header, role, value), m.envelope, ctx), errorByName(c, error))];
   });
 }
 
@@ -646,12 +645,14 @@ function headerFamily(c: Contract, m: Message, header: HeaderField[], ctx: Ctx):
  */
 function wrapperHeaderFamily(c: Contract, internal: Message[], ctx: Ctx): string[] {
   const envelope = internal.find((m) => m.envelope && envelopeRoles(m.envelope).includes("seqno"))?.envelope;
-  if (!envelope) return [];
-  const cases = HEADER_CASES.flatMap(({ role, title, value, error }) => {
-    const code = errorByName(c, error);
-    return code !== null && envelopeRoles(envelope).includes(role) ? [{ role, title, value, code }] : [];
-  });
-  if (cases.length === 0) return [];
+  if (!envelope) {
+    const withHeader = internal.filter((m) => m.hasReplayHeader && m.opcode !== null);
+    if (withHeader.length === 0) return [];
+    return [
+      `// TODO: no tests for the replay header of ${withHeader.map((m) => m.name).join(", ")}: the ABI gives no request that would fail on\n` +
+        "// the header and on nothing else. Send a complete message with a wrong value in each header field instead.",
+    ];
+  }
   const m = internal.find((i) => i.envelope?.name === envelope.name && i.opcode !== null && (i.fields.length === 0 || i.parsesWithoutFields));
   if (!m?.envelope) {
     return [
@@ -660,9 +661,10 @@ function wrapperHeaderFamily(c: Contract, internal: Message[], ctx: Ctx): string
     ];
   }
   const own = m.envelope;
-  return cases.map(({ role, title, value, code }) => {
+  return HEADER_CASES.filter(({ role }) => envelopeRoles(own).includes(role)).map(({ role, title, value, error }) => {
     const bad = withHeaderValue(own, role, value);
-    return headerTest(title, sendLines(`beginCell()${leadCalls(bad).signed}.${storeOpcode(m)}.endCell()`, bad, ctx), code);
+    const send = sendLines(`beginCell()${leadCalls(bad).signed}.${storeOpcode(m)}.endCell()`, bad, ctx);
+    return headerTest(title, send, errorByName(c, error));
   });
 }
 
@@ -682,9 +684,22 @@ function withHeaderValue(e: Envelope, role: HeaderRole, value: string): Envelope
   };
 }
 
-/** One header test: a signed request whose header has one field set to a bad value. */
-function headerTest(title: string, send: string[], errorCode: number): string {
-  return [`get fun \`test adversarial: ${title}\`() {`, ...send, `    ${failsWith(hex(errorCode))}`, "}"].join("\n");
+/**
+ * One header test: a signed request whose header has one field set to a bad
+ * value. The ABI lists only the errors the contract throws, so a missing one
+ * can mean a missing check: the test is written all the same, and fails until
+ * the code is filled in.
+ */
+function headerTest(title: string, send: string[], errorCode: number | null): string {
+  const assertion =
+    errorCode !== null
+      ? [failsWith(hex(errorCode))]
+      : [
+          "// TODO: the ABI has no error that is clearly the one for this, so 0xDEAD stands for its code. If the",
+          "// contract refuses the message, assert the code it answers with. If it accepts it, the check is missing.",
+          failsWith("0xDEAD"),
+        ];
+  return [`get fun \`test adversarial: ${title}\`() {`, ...send, ...assertion.map((l) => `    ${l}`), "}"].join("\n");
 }
 
 /** `beginCell().storeUint(opcode).storeUint(each header field)...endCell()`; ahead of the opcode goes what the envelope has there. */

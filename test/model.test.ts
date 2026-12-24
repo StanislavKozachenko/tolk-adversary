@@ -674,8 +674,16 @@ describe("resolver", () => {
         expect(src).not.toContain("rejects a wrong seqno");
       });
 
-      it("gets nothing when the contract has no errors for it", () => {
-        expect(generateFor([...header, ["request", 4]])).not.toContain("replay header");
+      it("gets a test that fails until its code is filled in when the ABI has no error for it", () => {
+        const src = generateFor([...header, ["request", 4]], (abi) => {
+          abi.thrown_errors = errors.slice(1);
+          (abi.declarations[1] as { fields: unknown[] }).fields = [];
+        });
+        const test = (title: string): string => src.split("\n\n").find((block) => block.includes(title)) ?? "";
+        expect(test("rejects a wrong seqno")).toContain("// TODO: the ABI has no error that is clearly the one for this");
+        expect(test("rejects a wrong seqno")).toContain("exitCode: 0xDEAD });");
+        expect(test("rejects an expired message")).toContain("exitCode: 0x88 });");
+        expect(test("rejects an expired message")).not.toContain("TODO");
       });
     });
 

@@ -518,6 +518,21 @@ describe("generate", () => {
       expect(src).toContain(".storeUint(0xa, 4)\n        .storeUint(1, 32) // seqno");
     });
 
+    it.each([
+      ["a TODO when no message is complete with its header", [{ name: "seqno", bits: 32, role: "seqno" }] as const],
+      ["a TODO when the header can't be written", null],
+    ])("leaves %s", (_, header) => {
+      const src = generateAdversarialTests(
+        contract([message({ name: "Send", opcode: 0xa, opcodeLen: 4, hasReplayHeader: true, header: header && [...header] })], {
+          errors: [["Errors.InvalidSeqno", 133]],
+          signature: { wrapped: true, publicKeyPath: ["id"] },
+        }),
+        opts,
+      );
+      expect(src).toContain("// TODO: no tests for the replay header of Send: ");
+      expect(src).not.toContain("rejects a wrong seqno");
+    });
+
     it("only sends an external opcode cross-channel when no internal message matches it", () => {
       const internal = message({ name: "Ping", opcode: 0xff, opcodeLen: 8 });
       const shared = message({ name: "PingE", opcode: 0xff, opcodeLen: 8, channel: "external" });
