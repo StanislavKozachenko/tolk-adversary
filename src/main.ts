@@ -181,8 +181,11 @@ const COMMENT_OR_STRING = /"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)/g;
  * Import specifiers for the files of `project` that declare the given types,
  * leaving out the storage file (imported anyway). Written like the wrapper's
  * own imports, relative to a file one directory below the project root, which
- * is where `tests/` and `wrappers/` are. A type that is not found is left out:
- * the compiler then names it and the file to import.
+ * is where `tests/` and `wrappers/` are. The storage file and its imports come
+ * first: another file with the same name in it (an older version of the
+ * contract) is not the one the storage uses, and importing both does not
+ * compile. A type that is not found is left out: the compiler then names it and
+ * the file to import.
  */
 function findTypeModules(project: string, types: string[], storageModule: string | undefined): string[] {
   if (types.length === 0) return [];
@@ -192,15 +195,11 @@ function findTypeModules(project: string, types: string[], storageModule: string
   const storageFile = storageModule === undefined ? undefined : sourceFile(project, storageModule);
   const found = new Set<string>();
   const pendingTypes = new Set(declares);
-  for (const file of tolkSources(project)) {
+  const files = [...(storageFile === undefined ? [] : withImports(project, storageFile)), ...tolkSources(project)];
+  for (const file of files) {
     if (pendingTypes.size === 0) break;
-    let text: string;
-    try {
-      // A commented-out declaration is not one.
-      text = readFileSync(file, "utf8").replace(COMMENT_OR_STRING, (m) => (m.startsWith("/") ? " " : m));
-    } catch {
-      continue;
-    }
+    const text = sourceText(file);
+    if (text === undefined) continue;
     for (const re of pendingTypes) {
       if (!re.test(text)) continue;
       pendingTypes.delete(re);
@@ -210,6 +209,31 @@ function findTypeModules(project: string, types: string[], storageModule: string
     }
   }
   return [...found].sort();
+}
+
+/** The text of a source file without its comments, or undefined when it can't be read or is too large. */
+function sourceText(file: string): string | undefined {
+  try {
+    if (statSync(file).size > MAX_SOURCE_BYTES) return undefined;
+    return readFileSync(file, "utf8").replace(COMMENT_OR_STRING, (m) => (m.startsWith("/") ? " " : m));
+  } catch {
+    return undefined;
+  }
+}
+
+/** A source file and the files of the project it imports, directly or not, nearest first. */
+function withImports(project: string, file: string): string[] {
+  const root = resolve(project);
+  const files = new Set([file]);
+  // A set also goes through what is added to it on the way.
+  for (const from of files) {
+    for (const [, spec = ""] of (sourceText(from) ?? "").matchAll(/^\s*import\s*"([^"\n]+)"/gm)) {
+      const path = spec.replace(/\.tolk$/, "");
+      const to = path.startsWith("@") ? sourceFile(project, path) : `${resolve(dirname(from), path)}.tolk`;
+      if (files.size < MAX_SOURCE_FILES && to.startsWith(root + sep) && existsSync(to)) files.add(to);
+    }
+  }
+  return [...files];
 }
 
 function escapeRegExp(s: string): string {
