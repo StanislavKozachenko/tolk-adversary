@@ -49,14 +49,14 @@ describe("generate", () => {
       "    // Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract",
       "    // rejected the message before reading its fields (a sender or state check, for example). Make",
       "    // deployTarget() and the sender pass that check, or assert the code the contract answers with.",
-      "    expect(res).toHaveTx({ success: false, exitCode: 9 });",
+      "    expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 9 });",
       "}",
     ]);
     // Every truncated-body test asserts the code; none is left asserting a bare failure.
     const truncated = src.split("\n\n").filter((block) => block.includes("rejects a truncated"));
     expect(truncated.length).toBeGreaterThan(1);
     expect(truncated.every((block) => block.includes("exitCode: 9 });"))).toBe(true);
-    expect(src).not.toContain("toHaveTx({ success: false });");
+    expect(src).not.toMatch(/toHaveTx\((?!\{ from, to: target\.address, success: false, exitCode: )/);
   });
 
   it("signs crafted requests and stores a keypair public key for signature-gated contracts (WalletTg)", () => {

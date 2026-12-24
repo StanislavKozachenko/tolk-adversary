@@ -3,7 +3,8 @@
  *
  * M1 families (internal channel):
  *   - unknown opcode -> the contract must reject (asserted against the real
- *     "invalid message" error code when the ABI declares one);
+ *     "invalid message" error code when the ABI declares one, and against Tolk's
+ *     own code for an opcode of no message, 63, when it does not);
  *   - truncated body per message (opcode only, fields missing) -> the contract
  *     must fail with a cell underflow (exit code 9).
  *
@@ -75,6 +76,11 @@ export function isImportSpecifier(spec: string): boolean {
 const DEPLOY_VALUE = "1000000000"; // 1 TON in nanotons
 const MSG_VALUE = "100000000"; // 0.1 TON in nanotons
 
+/** TVM's exit code for reading more than a cell has. */
+const CELL_UNDERFLOW = 9;
+/** What Tolk throws when a body starts with none of the opcodes a type has. */
+const NO_SUCH_OPCODE = 63;
+
 interface Ctx {
   signed: boolean;
   publicKeyPath: string[] | null;
@@ -100,7 +106,7 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
   out.push(unknownOpcodeTest(contract, internal, ctx));
   for (const m of internal) {
     // Nothing to cut off a message without fields, or one that parses without them.
-    if (m.fields.length > 0 && m.opcode !== null && !m.parsesWithoutFields) out.push(truncatedBodyTest(m, ctx));
+    if (m.fields.length > 0 && m.opcode !== null && !m.parsesWithoutFields) out.push(truncatedBodyTest(contract, m, ctx));
   }
 
   // M2: replay-header validation (only reachable past the signature gate, and
@@ -112,7 +118,7 @@ export function generateAdversarialTests(contract: Contract, opts: GenerateOptio
 
   // M2: cross-channel — an external-only opcode must be rejected on the internal entry.
   const ext = external.find((m) => m.opcode !== null && !internal.some((i) => sameOpcode(i, m)));
-  if (ext !== undefined && internal.length > 0) {
+  if (ext !== undefined && internal.some((m) => m.opcode !== null)) {
     out.push(crossChannelTest(contract, ext, internal[0]?.envelope, ctx));
   }
 
@@ -379,6 +385,13 @@ function placeholder(ty: string, used: Set<Helper>): string | null {
 }
 
 function unknownOpcodeTest(c: Contract, internal: Message[], ctx: Ctx): string {
+  const plain = internal[0];
+  if (plain !== undefined && internal.every((m) => m.opcode === null)) {
+    return [
+      `// TODO: no "rejects an unknown opcode" test: the ABI shows no opcode in the internal body (${plain.name}), so any`,
+      "// value would be read as its fields. If the contract reads an opcode from one of them, write the test by hand.",
+    ].join("\n");
+  }
   const opcode = unknownOpcode(internal);
   if (opcode === null) {
     return '// Skipped "rejects an unknown opcode": the message prefixes cover every opcode, so none is unknown.';
@@ -428,24 +441,46 @@ function sameOpcode(a: Message, b: Message): boolean {
 }
 
 /**
+ * The assertion of a test: the transaction it sent failed with this code. The
+ * sender and the target are part of it, since `toHaveTx` looks at the whole
+ * trace: a contract that accepts the message and sends another one that fails
+ * would do otherwise.
+ */
+function failsWith(code: string): string {
+  return `expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: ${code} });`;
+}
+
+/**
  * Reading a field that is not there is a cell underflow, exit code 9. The code
  * is asserted because any other failure happens before the fields are read and
  * says nothing about the truncated body; the comment tells the reader of a
- * failing test so.
+ * failing test so, and the reader of a passing one what else the code can mean
+ * in this contract.
  */
-const TRUNCATED_ASSERTION = [
-  "// Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract",
-  "// rejected the message before reading its fields (a sender or state check, for example). Make",
-  "// deployTarget() and the sender pass that check, or assert the code the contract answers with.",
-  "expect(res).toHaveTx({ success: false, exitCode: 9 });",
-].join("\n    ");
+function truncatedAssertion(c: Contract): string {
+  const lines = [
+    "// Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract",
+    "// rejected the message before reading its fields (a sender or state check, for example). Make",
+    "// deployTarget() and the sender pass that check, or assert the code the contract answers with.",
+  ];
+  const own = c.errors.find(([, code]) => code === CELL_UNDERFLOW);
+  if (own) lines.push(`// This contract throws 9 itself too (${own[0]}): check which of the two it is.`);
+  const rest = c.storage.fields.find((f) => f.shape?.kind === "other" && (f.shape.ty === "remaining" || f.shape.ty === "slice"));
+  if (rest) {
+    lines.push(
+      `// The placeholder storage has nothing in ${ident(rest.name)}: if the contract reads that before the`,
+      "// message, code 9 comes from there. Put a valid value into deployTarget().",
+    );
+  }
+  return [...lines, failsWith(String(CELL_UNDERFLOW))].join("\n    ");
+}
 
-function truncatedBodyTest(m: Message, ctx: Ctx): string {
+function truncatedBodyTest(c: Contract, m: Message, ctx: Ctx): string {
   return testBody(
     `rejects a truncated ${m.name} body`,
     storeOpcode(m),
     m.envelope,
-    TRUNCATED_ASSERTION,
+    truncatedAssertion(c),
     ctx,
     `// opcode only; the ${m.fields.length} field(s) after it are missing`,
   );
@@ -572,7 +607,7 @@ function headerTest(
   return [
     `get fun \`test adversarial: ${title}\`() {`,
     ...sendLines(headerRequestExpr(m, header, role, failValue), m.envelope, ctx),
-    `    expect(res).toHaveTx({ success: false, exitCode: ${hex(errorCode)} });`,
+    `    ${failsWith(hex(errorCode))}`,
     "}",
   ].join("\n");
 }
@@ -630,7 +665,17 @@ function invalidMessageCode(c: Contract): number | null {
   return null;
 }
 
+/**
+ * The assertion for an opcode the contract does not know. Without a code to
+ * expect, a bare `success: false` would also hold for a contract that refuses
+ * the sender or the signature and never looks at the opcode.
+ */
 function rejectAssertion(code: number | null): string {
-  if (code === null) return "expect(res).toHaveTx({ success: false }); // TODO: confirm the exit code";
-  return `expect(res).toHaveTx({ success: false, exitCode: ${hex(code)} });`;
+  if (code !== null) return failsWith(hex(code));
+  return [
+    "// The ABI has no error that is clearly the one for an unknown message, so this expects exit code 63,",
+    "// Tolk's own for an opcode of no message. Any other code: the contract stopped before the opcode (a",
+    "// sender or signature check, for example), or answers it with that code; then assert that one.",
+    failsWith(String(NO_SUCH_OPCODE)),
+  ].join("\n    ");
 }

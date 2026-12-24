@@ -91,7 +91,19 @@ describe("the exit code of an unknown opcode", () => {
     expect(contract.errors.map(([n]) => n)).toContain(name);
     const src = generateAdversarialTests(contract, opts);
     const test = /rejects an unknown opcode`[^]*?\n}/.exec(src)?.[0];
-    expect(test).toContain("expect(res).toHaveTx({ success: false }); // TODO: confirm the exit code");
+    expect(test).toContain("expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 63 });");
+    expect(test).toContain("// The ABI has no error that is clearly the one for an unknown message, so this expects exit code 63,");
+  });
+
+  it("is not asked for when the internal body has no opcode", () => {
+    const abi = miniAbi();
+    delete abi.declarations[1]?.["prefix"];
+    abi.unique_types.push({ kind: "StructRef", struct_name: "Out" });
+    abi.declarations.push({ kind: "struct", name: "Out", ty_idx: 3, prefix: { prefix_num: 7, prefix_len: 32 }, fields: [] });
+    abi.incoming_external = [{ body_ty_idx: 3 }];
+    const src = generateAdversarialTests(resolveAbiObject(abi), opts);
+    expect(src).toContain('// TODO: no "rejects an unknown opcode" test: the ABI shows no opcode in the internal body (Ping)');
+    expect(src).not.toContain("get fun `test ");
   });
 
   it.each([
@@ -145,5 +157,21 @@ describe("type kinds", () => {
     const summary = formatSummary(contract);
     expect(summary).toContain("[internal] 0x0/1 FallbackMessage");
     expect(summary).not.toMatch(/: (lispListOf|tensor|shapedTuple|varuintN|varintN)$/m);
+  });
+});
+
+describe("what else exit code 9 can mean in a truncated-body test", () => {
+  it("is said when the contract throws 9 itself", () => {
+    expect(generateAdversarialTests(loadFixture("JettonMinter"), opts)).not.toContain("throws 9 itself");
+    const abi = miniAbi();
+    abi.thrown_errors.push({ kind: "constant", name: "ERROR_INVALID_VALIDATOR_SET", err_code: 9 });
+    expect(generateAdversarialTests(resolveAbiObject(abi), opts)).toContain(
+      "    // This contract throws 9 itself too (ERROR_INVALID_VALIDATOR_SET): check which of the two it is.\n",
+    );
+  });
+
+  it("is said when the placeholder storage leaves out the rest of a cell (Order)", () => {
+    expect(generateAdversarialTests(loadFixture("JettonMinter"), opts)).not.toContain("The placeholder storage has nothing");
+    expect(generateAdversarialTests(loadFixture("Order"), opts)).toContain("    // The placeholder storage has nothing in remaining: ");
   });
 });
