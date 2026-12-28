@@ -128,7 +128,10 @@ their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
 file, since the ABI does not tell the two apart; Tolk 1.5 has no built-in
 `bytesN`, and one declared there as `type bytes8 = bits64` is an alias like any
 other), and aliases (generic ones included) with a placeholder of the type
-behind them. Types the deploy has to name (an enum, the struct
+behind them. An address named `owner` or
+`admin` (`ownerAddress`, `admin_address`) is that of the deployer, which the tests
+send from, so that messages only the owner may send get as far as their fields.
+Types the deploy has to name (an enum, the struct
 inside a `Cell<…>` and, when that struct is generic, its type arguments) are
 imported from the project file that declares them; a type argument that is an
 alias is written as the type it stands for, a nullable one as `T?`, and a struct
@@ -194,16 +197,16 @@ when each of them has more fields after it.
 
 CI generates the tests for every contract of
 [ton-blockchain/acton-contracts](https://github.com/ton-blockchain/acton-contracts)
-and runs them under `acton test`. All 16 files compile. As generated, 28 of the
+and runs them under `acton test`. All 16 files compile. As generated, 41 of the
 73 tests pass:
 
 | Contract | Passing | Why the rest fail |
 | --- | --- | --- |
 | Counter | 2/2 | |
 | Elector | 8/9 | accepts an unknown opcode as a plain transfer |
-| JettonMinter, NotcoinMinter | 3/9, 3/9 | six truncated bodies each stop at the admin check, which runs before the fields are read. The exit code is 7 because the placeholder admin is `null` and the check compares the sender with `adminAddress!`; with an admin that is not the sender it is 73 |
-| JettonWallet, NotcoinWallet | 3/4, 3/4 | a truncated `AskToBurn` stops at the owner check (exit 73) |
-| NftCollection | 2/5 | three truncated bodies stop at the admin check (exit 401) |
+| JettonMinter, NotcoinMinter | 7/9, 7/9 | `DropMinterAdmin` succeeds without its `queryId`, which the handler never reads; a truncated `ClaimMinterAdmin` stops at the sender check (exit 7: the placeholder next admin is `null`, and the check compares the sender with `nextAdminAddress!`) |
+| JettonWallet, NotcoinWallet | 4/4, 4/4 | |
+| NftCollection | 5/5 | |
 | Multisig | 2/4 | accepts an unknown opcode as a plain transfer; a truncated `ExecuteInternalRequest` stops at the sender check (exit 101) |
 | Order | 1/3 | both truncated bodies stop at the sender checks (exit 104 and 106) |
 | DnsItem, NftItem | 0/7, 0/3 | every message, the unknown opcode included, stops at the sender check that runs first (exit 405) |
@@ -213,19 +216,18 @@ and runs them under `acton test`. All 16 files compile. As generated, 28 of the
 
 Most of the failures are truncated-body tests. Such a test asserts exit code 9,
 the cell underflow of reading a field that is not there, and of the 56 generated
-for this corpus 20 pass. Another 28 are rejected, but earlier and for another
+for this corpus 33 pass. Another 13 are rejected, but earlier and for another
 reason: the contract checks who sent the message before it reads the fields, and
-the deployer the tests send from is not the owner or admin the placeholder
-storage names. Up to 0.3.2 these tests only asserted that the message failed, so
-those 28 passed without saying anything about the truncated body. The remaining
-8 fail either way: the message is accepted, or the deploy does not go through.
+takes it from someone other than the owner or admin (a collection, a signer, the
+next admin). The remaining 10 fail either way: the message is accepted, or the
+deploy does not go through.
 
 So a generated test that fails is something to read, not necessarily something
 to fix: the contract takes input it could refuse, it refuses it for a reason the
 ABI does not show, or, as with Config, a placeholder is not a value the storage
 can be built from. For a truncated body rejected by a sender check there are two
-ways on: give `deployTarget()` a storage whose owner is the sender (and send
-from that address), so that the message gets as far as its fields, or assert the
+ways on: put the sender into the storage field that is checked (or send from the
+address that is there), so that the message gets as far as its fields, or assert the
 code the contract answers with if that check is what the test should pin down.
 `acton test` prints the exit code of the failing transaction, and
 `acton test --backtrace full` where it was thrown: for Config the exit comes
@@ -281,9 +283,9 @@ request in a cell of its own), `e2e/enveloped` (the replay header in the
 wrapper, next to nullable, map and address fields) and `e2e/wallet` (signed
 requests on both entries). For the last two CI also drops checks from the
 contract in turn (each one of `e2e/enveloped`, both signature checks of
-`e2e/wallet`) and expects exactly the test for it to fail. Each project's
-`expected.txt` lists which generated tests pass: the counter's two truncated
-bodies do not, they stop at its owner check. The corpus job runs under acton
+`e2e/wallet`) and expects exactly the test for it to fail; turning the counter's
+owner check around has to fail its two truncated bodies. Each project's
+`expected.txt` lists which generated tests pass. The corpus job runs under acton
 1.2.0, which is what acton-contracts is written for.
 Changes that touch only docs skip the test and e2e jobs. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).

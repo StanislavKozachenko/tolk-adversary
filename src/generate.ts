@@ -173,6 +173,7 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   // A signed contract whose key field is not known would only ever see signatures it refuses.
   const keyMissing = ctx.keyed && keyPath === null;
   const literal = c.storage.absent ? "" : storageLiteral(structName, fields, keyPath, used);
+  const owned = literal?.includes("deployer.address") ? ["// The owner or admin in it is the deployer, the sender of the tests' messages."] : [];
   // The helpers the literal calls, in a fixed order, ahead of the deploy.
   const helpers = HELPER_NAMES.filter((h) => used.has(h)).map((h) => HELPERS[h]);
 
@@ -196,6 +197,7 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
       ...helpers,
       `// Best-effort deploy synthesized from the storage schema. A keypair is created`,
       `// and its public key stored, so crafted requests can be signed past the signature gate.`,
+      ...owned,
       `fun deployTarget(): (${name}, address, KeyPair) {`,
       `    val deployer = testing.treasury("deployer");`,
       `    val kp = crypto.generateKeyPair();`,
@@ -210,6 +212,7 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
     ...helpers,
     `// Best-effort deploy synthesized from the storage schema (placeholder values).`,
     `// Replace placeholders if a test needs the contract in a specific valid state.`,
+    ...owned,
     `fun deployTarget(): (${name}, address) {`,
     `    val deployer = testing.treasury("deployer");`,
     `    val target = ${name}.fromStorage(${literal});`,
@@ -253,7 +256,7 @@ function storageLiteral(
   if (fields.length === 0) return `${ident(structName)} {}`;
   const parts: string[] = [];
   for (const f of fields) {
-    const v = shapePlaceholder(f.shape ?? { kind: "other", ty: f.ty }, used, keyPathIn(keyPath, f.name));
+    const v = shapePlaceholder(f.shape ?? { kind: "other", ty: f.ty }, used, keyPathIn(keyPath, f.name), f.name);
     if (v === null) return null;
     parts.push(`${ident(f.name)}: ${v}`);
   }
@@ -277,13 +280,15 @@ function publicKeyValue(ty: string, used: Set<Helper>): string {
  * a nested struct becomes an object literal of its fields' placeholders (its
  * type is inferred from the field, so the struct needs no import), an enum its
  * first member. `keyPath` leads to the public key from here, if it is in here.
+ * `name` is the name of the field: the owner or admin is the deployer, which is
+ * the sender of the tests' messages, so that they get past the owner check.
  */
-function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | null): string | null {
+function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | null, name = ""): string | null {
   switch (shape.kind) {
     case "struct": {
       const parts: string[] = [];
       for (const f of shape.fields) {
-        const v = shapePlaceholder(f.shape, used, keyPathIn(keyPath, f.name));
+        const v = shapePlaceholder(f.shape, used, keyPathIn(keyPath, f.name), f.name);
         if (v === null) return null;
         parts.push(`${ident(f.name)}: ${v}`);
       }
@@ -294,6 +299,7 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | n
     case "cell":
       return cellPlaceholder(shape.inner, used, keyPath);
     case "other":
+      if (OWNER.test(name) && ADDRESS.test(shape.ty)) return "deployer.address";
       return keyPath ? publicKeyValue(shape.ty, used) : placeholder(shape.ty, used);
   }
 }
@@ -343,6 +349,9 @@ function typeSource(ref: TypeRef): string {
 
 /** Type names that are written the same way in Tolk source as in the model. */
 const SCALAR = /^(u?int\d+|varu?int\d+|coins|bool|address|any_address|string|cell)$/;
+/** Names of a storage field for the account that restricted messages are taken from. */
+const OWNER = /^(owner|admin)(_?addr(ess)?)?$/i;
+const ADDRESS = /^(address\??|any_address)$/;
 /** What the model calls both `bitsN` and `bytesN`: N is in bits either way. */
 const BITS = /^bits(\d+)$/;
 
