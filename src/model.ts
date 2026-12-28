@@ -347,7 +347,7 @@ class Resolver {
   private readonly seqnoByType = new Map<number, boolean>();
   private readonly readsNothingByType = new Map<number, boolean>();
   private readonly nameByType = new Map<number, string>();
-  /** Nodes left for the storage shape; see {@link shape}. */
+  /** Nodes left for what is being resolved: the storage, the fields of a message or those around it. */
   private shapeBudget = MAX_SHAPE_NODES;
 
   constructor(private readonly abi: Abi) {
@@ -464,6 +464,7 @@ class Resolver {
   /** The runtime storage struct's name and fields, resolved from its `ty_idx`. */
   storageSchema(tyIdx: number | undefined): StorageSchema {
     if (tyIdx === undefined) return { structName: null, fields: [], absent: true };
+    this.shapeBudget = MAX_SHAPE_NODES;
     const ty = this.resolveAlias(tyIdx);
     const defaults = this.defaults(ty);
     const fields = this.rawFields(ty, this.monomorph(ty)).map(
@@ -693,6 +694,7 @@ class Resolver {
    * there is, or follows a signature alone.
    */
   private envelope(name: string, path: PathStep[]): { envelope?: Envelope } {
+    this.shapeBudget = MAX_SHAPE_NODES;
     // Put together what the structs of one cell have; a `Cell` on the way starts the next one.
     const cells: { before: [string, number][]; after: [string, number][] }[] = [{ before: [], after: [] }];
     for (const step of path) {
@@ -775,7 +777,7 @@ class Resolver {
         const member = this.leadEnum(ty, name);
         if (member === null) return null;
         out.push(member);
-      } else if ((kind === "tensor" || kind === "shapedTuple") && this.zeroBits(ty, 0) === null) {
+      } else if (kind === "tensor" || kind === "shapedTuple") {
         const inner = this.leadFields(this.items(ty).map((item) => [name, item]), false, depth + 1, signed);
         if (inner === null) return null;
         out.push(...inner);
@@ -958,6 +960,7 @@ class Resolver {
 
   /** `body`, as a fragment to spread into a {@link Message}. When `sign` is set, the signature is looked for in it. */
   private body(ty: number, mono: number[] | undefined, opcodeLen: number, sign = false): { body?: LeadField[] } {
+    this.shapeBudget = MAX_SHAPE_NODES;
     const fields = this.leadFields(this.rawFields(ty, mono).filter(([, fty]) => !this.readsNothing(fty)), sign, 0);
     if (fields === null || (sign && !fields.some((f) => f.kind === "signature"))) return {};
     return fitsInCell(fields, opcodeLen) ? { body: fields } : {};

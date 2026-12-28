@@ -338,6 +338,16 @@ describe("resolver", () => {
     expect(src).toContain("Mini.fromStorage(Storage { id: 0, owner: deployer.address, publicKey: kp.publicKey, limits: Limits { min: 0 }.toCell() });");
   });
 
+  it("builds the storage however many messages there are", () => {
+    const abi = miniAbi();
+    abi.unique_types.push({ kind: "StructRef", struct_name: "Wide" }); // 3
+    const fields = Array.from({ length: 30 }, (_, i) => ({ name: `f${i}`, ty_idx: 0 }));
+    abi.declarations.push({ kind: "struct", name: "Wide", ty_idx: 3, prefix: { prefix_num: 2, prefix_len: 32 }, fields });
+    abi.incoming_messages = Array.from({ length: 80 }, () => ({ body_ty_idx: 3 }));
+    fieldsOf(abi, 0).push({ name: "last", ty_idx: 3 });
+    expect(resolveAbiObject(abi).storage.fields[1]?.shape).toMatchObject({ kind: "struct", name: "Wide" });
+  });
+
   it("resolves tuples, unions and cells of these, leaving out a variant that can't be written", () => {
     const abi = miniAbi();
     abi.unique_types.push(
