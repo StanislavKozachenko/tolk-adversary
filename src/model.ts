@@ -30,13 +30,14 @@ const MAX_SHAPE_NODES = 2000;
 const MAX_SHAPE_DEPTH = 12;
 /** Most structs and cells on the way from a body to the messages in it. */
 const MAX_REQUEST_DEPTH = 6;
-/** Bits of the zeros that stand for `null`, an empty map or no address in a body. */
-const EMPTY_BITS: Partial<Record<string, number>> = { nullable: 1, mapKV: 1, addressOpt: 2, addressAny: 2 };
+/** Bits of the zeros that stand for `null`, an empty map or no address in a body (in a union, `null` is all prefix). */
+const EMPTY_BITS: Partial<Record<string, number>> = { nullable: 1, mapKV: 1, addressOpt: 2, addressAny: 2, nullLiteral: 0 };
 /** `storeUint` writes at most 256 bits. */
 const MAX_PREFIX_LEN = 256;
 const MAX_CELL_BITS = 1023;
 const ADDRESS_BITS = 267;
 const SIGNATURE_BITS = 512;
+const MAX_CELL_REFS = 4;
 
 export type Channel = "internal" | "external";
 
@@ -106,7 +107,9 @@ export type LeadField =
   | { kind: "signature"; name: string }
   /** `bits` zero bits, or for a uint of a replay header `value` or the one its role asks for. */
   | { kind: "bits"; name: string; bits: number; role: HeaderRole; value?: string }
-  | { kind: "address"; name: string };
+  | { kind: "address"; name: string }
+  /** A reference to a cell with these fields. */
+  | { kind: "ref"; name: string; fields: LeadField[] };
 
 /** What a cell of the body has around the reference to the next one, in order. */
 export interface OuterCell {
@@ -119,7 +122,7 @@ export interface Envelope {
   name: string;
   /**
    * What stands ahead of the message in the same cell, in order; null when the
-   * envelope can't be written (it has another cell or a union, for example, or the
+   * envelope can't be written (it has a `cell` of unknown content, for example, or the
    * signature is not ahead of the message).
    */
   lead: LeadField[] | null;
@@ -276,6 +279,20 @@ function hasSignature(e: Envelope | undefined): boolean {
   return [...(e?.outer ?? []).map((o) => o.before), e?.lead ?? []].some((fields) => fields.some((f) => f.kind === "signature"));
 }
 
+/** Do these fields fit in one cell, after `bits` others? */
+function fitsInCell(fields: LeadField[], bits: number): boolean {
+  const width = { address: ADDRESS_BITS, signature: SIGNATURE_BITS, ref: 0 };
+  return (
+    fields.reduce((sum, f) => sum + (f.kind === "bits" ? f.bits : width[f.kind]), bits) <= MAX_CELL_BITS &&
+    fields.filter((f) => f.kind === "ref").length <= MAX_CELL_REFS
+  );
+}
+
+/** The opcode of a struct or the prefix of a union's variant, as something to write. */
+function leadPrefix(prefix: [number, number] | undefined, name: string): LeadField[] {
+  return prefix === undefined ? [] : [{ kind: "bits", name, bits: prefix[1], role: "other", value: `0x${prefix[0].toString(16)}` }];
+}
+
 /** Bit width of a `uintN` type string, or null if it is not a plain uint. */
 function uintWidth(ty: string): number | null {
   const m = /^uint(\d+)$/.exec(ty);
@@ -330,7 +347,7 @@ class Resolver {
   private readonly seqnoByType = new Map<number, boolean>();
   private readonly readsNothingByType = new Map<number, boolean>();
   private readonly nameByType = new Map<number, string>();
-  /** Nodes left for the storage shape; see {@link shape}. */
+  /** Nodes left for what is being resolved: the storage, the fields of a message or those around it. */
   private shapeBudget = MAX_SHAPE_NODES;
 
   constructor(private readonly abi: Abi) {
@@ -447,6 +464,7 @@ class Resolver {
   /** The runtime storage struct's name and fields, resolved from its `ty_idx`. */
   storageSchema(tyIdx: number | undefined): StorageSchema {
     if (tyIdx === undefined) return { structName: null, fields: [], absent: true };
+    this.shapeBudget = MAX_SHAPE_NODES;
     const ty = this.resolveAlias(tyIdx);
     const defaults = this.defaults(ty);
     const fields = this.rawFields(ty, this.monomorph(ty)).map(
@@ -518,8 +536,8 @@ class Resolver {
 
   /**
    * The number of bits a value of this type takes when they are all zero, or
-   * null when zeros are not known to be one: only fixed-width numbers and bits,
-   * `coins`, `bool` and structs of these count. A prefix or a serializer of its
+   * null when zeros are not known to be one: only numbers, bits, `coins`, `bool`,
+   * arrays (as empty ones) and tuples and structs of these count. A prefix or a serializer of its
    * own asks for something else, and `address` rejects zeros.
    */
   private zeroBits(tyIdx: number, depth: number): number | null {
@@ -534,6 +552,18 @@ class Resolver {
         return 1;
       case "coins":
         return 4;
+      // The length of the number in bytes comes first: zero, and no number.
+      case "varintN":
+      case "varuintN":
+        return { 16: 4, 32: 5 }[getNum(this.ut(ty), "n") ?? 0] ?? null;
+      // The number of items, and no cell with them.
+      case "arrayOf":
+        return 9;
+      case "tensor":
+      case "shapedTuple": {
+        const items = this.items(ty).map((item) => this.zeroBits(item, depth + 1));
+        return items.reduce<number | null>((sum, bits) => (sum === null || bits === null ? null : sum + bits), 0);
+      }
       case "StructRef": {
         const decl = this.declByName.get(this.structName(ty) ?? "");
         if (decl === undefined || this.prefixOfDecl(decl) !== undefined) return null;
@@ -651,7 +681,7 @@ class Resolver {
     const decl = name === undefined ? undefined : this.declByName.get(name);
     // A struct carrying its own opcode is a plain message, not a wrapper.
     if (decl === undefined || this.prefixOfDecl(decl) !== undefined) return false;
-    return this.rawFields(ty, this.monomorph(ty)).some(([, fty]) => this.isSignature(fty));
+    return this.signatures(this.rawFields(ty, this.monomorph(ty)), 0) > 0;
   }
 
   private isSignature(ty: number): boolean {
@@ -664,6 +694,7 @@ class Resolver {
    * there is, or follows a signature alone.
    */
   private envelope(name: string, path: PathStep[]): { envelope?: Envelope } {
+    this.shapeBudget = MAX_SHAPE_NODES;
     // Put together what the structs of one cell have; a `Cell` on the way starts the next one.
     const cells: { before: [string, number][]; after: [string, number][] }[] = [{ before: [], after: [] }];
     for (const step of path) {
@@ -674,17 +705,18 @@ class Resolver {
     }
     // The signature after the request: what it covers and where it goes depends on the contract.
     const has = (fields: [string, number][]): boolean => fields.some(([, fty]) => this.isSignature(fty));
-    if (!cells.some((c) => has(c.before)) && cells.some((c) => has(c.after))) return { envelope: { name, lead: null } };
+    const nested = (fields: [string, number][]): boolean => this.signatures(fields, 0) > 0;
+    if (!cells.some((c) => nested(c.before)) && cells.some((c) => nested(c.after))) return { envelope: { name, lead: null } };
 
     const outer: OuterCell[] = [];
     let signed = false;
     for (const [i, cell] of cells.entries()) {
       const before = this.leadFields(cell.before, !signed, 0);
-      signed ||= has(cell.before);
+      signed ||= before?.some((f) => f.kind === "signature") ?? false;
       if (before === null) return { envelope: { name, lead: null } };
       if (i === cells.length - 1) {
         if (outer.length > 0) return { envelope: { name, lead: before, outer } };
-        return before.every((f, at) => at === 0 && f.kind === "signature") ? {} : { envelope: { name, lead: before } };
+        return before.every((f, at) => at === 0 && f.kind === "signature") && has(cell.before) === before.length > 0 ? {} : { envelope: { name, lead: before } };
       }
       // Unlike what follows the message in its own cell, these are read before the
       // message is: without them the contract would not get to it.
@@ -695,16 +727,28 @@ class Resolver {
     return {};
   }
 
+  /** How many `bits512` there are in these fields and the structs in them, messages aside. */
+  private signatures(fields: [string, number][], depth: number): number {
+    return fields.reduce((sum, [, fty]) => {
+      if (this.isSignature(fty)) return sum + 1;
+      const ty = this.resolveAlias(fty);
+      if (depth >= 6 || this.kind(ty) !== "StructRef" || this.structPrefix(ty) !== undefined || this.hasOwnSerializer(fty)) return sum;
+      return sum + this.signatures(this.rawFields(ty, this.monomorph(ty)), depth + 1);
+    }, 0);
+  }
+
   /**
    * `fields` as something to write around a message. When `sign` is set, the
-   * first `bits512` among them (not in a nested struct) is the signature. One in
-   * a nested struct may be, unless there is one already (`signed`), so zeros
-   * can't be written for it.
+   * first `bits512` among them is the signature, or the only one in a nested
+   * struct when they have none themselves. Any other in there may be it, unless
+   * there is one already (`signed`), so zeros can't be written for it. The same
+   * goes for one in a cell, a tuple or a union.
    */
   private leadFields(fields: [string, number][], sign: boolean, depth: number, signed = !sign && depth === 0): LeadField[] | null {
     const out: LeadField[] = [];
+    const within = sign && !fields.some(([, fty]) => this.isSignature(fty)) && this.signatures(fields, 0) === 1;
     for (const [name, fty] of fields) {
-      if (this.hasOwnSerializer(fty)) return null;
+      if (this.hasOwnSerializer(fty) || depth > 6 || --this.shapeBudget <= 0) return null;
       const ty = this.resolveAlias(fty);
       const kind = this.kind(ty);
       if (!signed && this.isSignature(ty)) {
@@ -714,9 +758,27 @@ class Resolver {
       } else if (kind === "address") {
         out.push({ kind: "address", name });
       } else if (kind === "StructRef") {
-        const decl = this.declByName.get(this.structName(ty) ?? "");
-        if (depth >= 6 || decl === undefined || this.prefixOfDecl(decl) !== undefined) return null;
-        const inner = this.leadFields(this.rawFields(ty, this.monomorph(ty)), false, depth + 1, signed);
+        const inner = this.leadStruct(ty, name, within, depth, signed);
+        if (inner === null) return null;
+        signed ||= inner.some((f) => f.kind === "signature");
+        out.push(...inner);
+      } else if (kind === "union") {
+        const inner = this.leadUnion(ty, name, depth, signed);
+        if (inner === null) return null;
+        out.push(...inner);
+      } else if (kind === "cellOf") {
+        const inner = this.leadFields([[name, getNum(this.ut(ty), "inner_ty_idx") ?? -1]], false, depth + 1, signed);
+        if (inner === null || !fitsInCell(inner, 0)) return null;
+        out.push({ kind: "ref", name, fields: inner });
+      } else if (kind === "string" || kind === "lispListOf") {
+        // Empty, both are an empty cell.
+        out.push({ kind: "ref", name, fields: [] });
+      } else if (kind === "EnumRef") {
+        const member = this.leadEnum(ty, name);
+        if (member === null) return null;
+        out.push(member);
+      } else if (kind === "tensor" || kind === "shapedTuple") {
+        const inner = this.leadFields(this.items(ty).map((item) => [name, item]), false, depth + 1, signed);
         if (inner === null) return null;
         out.push(...inner);
       } else {
@@ -727,6 +789,42 @@ class Resolver {
       }
     }
     return out;
+  }
+
+  /** A struct as something to write: its opcode, if it has one, and its fields. */
+  private leadStruct(ty: number, name: string, sign: boolean, depth: number, signed: boolean): LeadField[] | null {
+    const decl = this.declByName.get(this.structName(ty) ?? "");
+    if (decl === undefined) return null;
+    const fields = this.leadFields(this.rawFields(ty, this.monomorph(ty)), sign, depth + 1, signed);
+    return fields === null ? null : [...leadPrefix(this.prefixOfDecl(decl), name), ...fields];
+  }
+
+  /** A union as something to write: `null` when it may be that, otherwise its first variant that can be written. */
+  private leadUnion(ty: number, name: string, depth: number, signed: boolean): LeadField[] | null {
+    const variants = (getArray(this.ut(ty), "variants") ?? []).map((v) => {
+      const variant = getObject(v);
+      return { ty: getNum(variant, "variant_ty_idx") ?? -1, prefix: this.prefix(variant, name) };
+    });
+    const isNull = (v: { ty: number }): boolean => this.kind(this.resolveAlias(v.ty)) === "nullLiteral";
+    for (const v of [...variants.filter(isNull), ...variants.filter((o) => !isNull(o))]) {
+      const own = this.resolveAlias(v.ty);
+      if (v.prefix === undefined || this.hasOwnSerializer(v.ty)) continue;
+      // The prefix of a struct with an opcode is that opcode.
+      const fields = this.kind(own) === "StructRef" ? this.rawFields(own, this.monomorph(own)) : [[name, own] as [string, number]];
+      const inner = this.leadFields(fields, false, depth + 1, signed);
+      if (inner !== null) return [...leadPrefix(v.prefix, name), ...inner];
+    }
+    return null;
+  }
+
+  /** An enum as something to write: its first member, a zero may be none. Only for one laid out as a plain number. */
+  private leadEnum(ty: number, name: string): LeadField | null {
+    const decl = this.declByName.get(getStr(this.ut(ty), "enum_name") ?? "");
+    const value = getStr(getObject(getArray(decl, "members")?.[0]), "value");
+    const encoded = this.ut(this.resolveAlias(getNum(decl, "encoded_as_ty_idx") ?? -1));
+    const bits = getNum(encoded, "n");
+    if (value === undefined || !/^\d+$/.test(value) || bits === undefined || !/^u?intN$/.test(getStr(encoded, "kind") ?? "")) return null;
+    return { kind: "bits", name, bits, role: "other", value };
   }
 
   /**
@@ -813,11 +911,13 @@ class Resolver {
     return found;
   }
 
-  /** Is there a `seqno` among the fields next to the ones that lead to a message, or in a struct there? */
+  /** Is there a `seqno` among the fields next to the ones that lead to a message, or in a struct (or a cell of one) there? */
   private hasSeqnoAround(path: PathStep[]): boolean {
-    return path.some(({ fields, at }) =>
-      fields.some(([name, fty], i) => i !== at && (headerRole(name) === "seqno" || this.hasSeqno(this.resolveAlias(fty)))),
-    );
+    const content = (fty: number): number => {
+      const ty = this.resolveAlias(fty);
+      return this.kind(ty) === "cellOf" ? this.resolveAlias(getNum(this.ut(ty), "inner_ty_idx") ?? -1) : ty;
+    };
+    return path.some(({ fields, at }) => fields.some(([name, fty], i) => i !== at && (headerRole(name) === "seqno" || this.hasSeqno(content(fty)))));
   }
 
   /**
@@ -860,10 +960,10 @@ class Resolver {
 
   /** `body`, as a fragment to spread into a {@link Message}. When `sign` is set, the signature is looked for in it. */
   private body(ty: number, mono: number[] | undefined, opcodeLen: number, sign = false): { body?: LeadField[] } {
+    this.shapeBudget = MAX_SHAPE_NODES;
     const fields = this.leadFields(this.rawFields(ty, mono).filter(([, fty]) => !this.readsNothing(fty)), sign, 0);
     if (fields === null || (sign && !fields.some((f) => f.kind === "signature"))) return {};
-    const width = (f: LeadField): number => (f.kind === "bits" ? f.bits : f.kind === "address" ? ADDRESS_BITS : SIGNATURE_BITS);
-    return fields.reduce((sum, f) => sum + width(f), opcodeLen) <= MAX_CELL_BITS ? { body: fields } : {};
+    return fitsInCell(fields, opcodeLen) ? { body: fields } : {};
   }
 
   /**

@@ -179,7 +179,8 @@ jobs:
           grep -Fx 'import "../contracts/mode"' tests/adversarial.test.tolk
 
       # The key is a bits256 in a cell of its own, and the wrapper has a field
-      # ahead of the signature (not signed) and one after it (signed).
+      # ahead of the signature (not signed) and one after it (signed), the latter
+      # two in a nested struct.
       - name: Check the signed requests
         working-directory: e2e/signed
         run: |
@@ -198,11 +199,12 @@ jobs:
           test "$(grep -cF 'expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 63 });' tests/adversarial.test.tolk)" = 1
 
       # The replay header is in the wrapper, and fields that are null, empty or
-      # no address stand on both sides of the request.
+      # no address stand on both sides of the request, ahead of it also an enum,
+      # a union (prefix and first variant) and a cell.
       - name: Check the replay header in the wrapper
         working-directory: e2e/enveloped
         run: |
-          grep -F 'val signed = beginCell().storeUint(0, 32).storeUint(blockchain.now() + 1000, 32).storeUint(1, 32).storeUint(0, 1).storeUint(0, 1).storeRef(request).storeUint(0, 2).storeAddress(address.fromWorkchainAndHash(0, 0)).endCell();' tests/adversarial.test.tolk
+          grep -F 'val signed = beginCell().storeUint(0, 32).storeUint(blockchain.now() + 1000, 32).storeUint(1, 32).storeUint(0, 1).storeUint(0, 1).storeUint(1, 2).storeUint(0x0, 1).storeUint(0, 8).storeRef(beginCell().storeUint(0, 32).storeAddress(address.fromWorkchainAndHash(0, 0)).endCell()).storeRef(request).storeUint(0, 2).storeAddress(address.fromWorkchainAndHash(0, 0)).endCell();' tests/adversarial.test.tolk
 
       # Both entries take signed requests, and the hash of the request's cell is
       # what is signed. The internal test also takes being ignored for a refusal.
@@ -244,6 +246,8 @@ jobs:
           without enveloped:Relay 'rejects an unknown opcode' '/throw Errors.ZeroLimit;/{n;s/$/\n        else => {}/}'
           # Both messages stop at the owner check, before their fields.
           without counter:Counter 'rejects a truncated .* body' 's/storage.owner == in.senderAddress/storage.owner != in.senderAddress/'
+          # Its signature is in a nested struct.
+          without signed:Gate 'rejects a wrong signature' '/throw Errors.InvalidSignature;/d'
           without wallet:Purse 'rejects a wrong signature$' '/{ return; }/d'
           without wallet:Purse 'rejects a wrong signature (external)' '/throw Errors.InvalidSignature;/d'
 

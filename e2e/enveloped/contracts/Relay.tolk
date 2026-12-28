@@ -24,6 +24,8 @@ fun onInternalMessage(in: InMessage) {
     assert (msg.subwalletId == storage.subwalletId) throw Errors.InvalidSubwalletId;
     assert (msg.validUntil > blockchain.now()) throw Errors.Expired;
     assert (msg.seqno == storage.seqno) throw Errors.InvalidSeqno;
+    val note = msg.note.load();
+    assert (note.kind == 0) throw Errors.UnknownNote;
     val request = lazy msg.request.load();
     match (request) {
         Touch => {}
