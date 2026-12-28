@@ -26,6 +26,8 @@ import {
 
 /** Most struct / field nodes a storage shape may expand to before it is left unresolved. */
 const MAX_SHAPE_NODES = 2000;
+/** Most structs, cells, tuples and unions in one another in a storage shape. */
+const MAX_SHAPE_DEPTH = 12;
 /** Most structs and cells on the way from a body to the messages in it. */
 const MAX_REQUEST_DEPTH = 6;
 /** Bits of the zeros that stand for `null`, an empty map or no address in a body. */
@@ -51,6 +53,7 @@ export interface Field {
 /**
  * A type as it can be written in Tolk source: a name, declared by the project
  * (a struct or an enum) or built in (`int32`, `Cell`), and its type arguments.
+ * A tensor, a tuple or a union has no name, just the types it is made of.
  */
 export interface TypeRef {
   name: string;
@@ -58,6 +61,7 @@ export interface TypeRef {
   args: TypeRef[];
   /** Set for `T?`. */
   nullable?: true;
+  form?: "tensor" | "tuple" | "union";
 }
 
 export interface NamedShape {
@@ -74,8 +78,12 @@ export type Shape =
    * is how many zero bits a value of it can be read from, if it can be.
    */
   | { kind: "struct"; name: string; fields: NamedShape[]; typeArgs?: TypeRef[] | null; zeroBits?: number }
-  /** A `Cell<T>`, as the shape of `T`. */
-  | { kind: "cell"; inner: Shape }
+  /** A `Cell<T>`, as the shape of `T`, and `T` itself when it is not a struct or an enum and can be written in source. */
+  | { kind: "cell"; inner: Shape; type?: TypeRef }
+  /** A tensor `(A, B)` or a tuple `[A, B]`. */
+  | { kind: "tensor" | "tuple"; items: Shape[] }
+  /** A union, as its variants that can be written in source. */
+  | { kind: "union"; variants: { shape: Shape; type: TypeRef }[] }
   /** An enum and its first member (null when it declares none). */
   | { kind: "enum"; name: string; member: string | null }
   /** Anything else, as its type string. */
@@ -437,7 +445,7 @@ class Resolver {
     // Bounded in depth and in total size, so a self-referencing type table cannot
     // recurse forever and a wide one cannot blow up into a huge literal.
     this.shapeBudget--;
-    if (kind === "StructRef" && depth < 6 && this.shapeBudget > 0) {
+    if (kind === "StructRef" && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
       const fields = this.rawFields(ty, this.monomorph(ty)).map(([name, fty]) => ({
         name,
         shape: this.shape(fty, depth + 1),
@@ -452,11 +460,24 @@ class Resolver {
         ...(zeroBits === null ? {} : { zeroBits }),
       };
     }
-    if (kind === "cellOf" && depth < 6 && this.shapeBudget > 0) {
+    if (kind === "cellOf" && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
       const inner = getNum(this.ut(ty), "inner_ty_idx") ?? -1;
       // Built from the target, the cell would not have the alias's layout: leave it unbuilt.
       if (this.hasOwnSerializer(inner)) return { kind: "cell", inner: { kind: "other", ty: `${this.typeStr(inner)} (own serializer)` } };
-      return { kind: "cell", inner: this.shape(inner, depth + 1) };
+      const shape = this.shape(inner, depth + 1);
+      // A struct or an enum has its name in its shape.
+      const type = shape.kind === "struct" || shape.kind === "enum" ? null : this.typeRef(inner, 0);
+      return { kind: "cell", inner: shape, ...(type === null ? {} : { type }) };
+    }
+    if ((kind === "tensor" || kind === "shapedTuple") && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
+      return { kind: kind === "tensor" ? "tensor" : "tuple", items: this.items(ty).map((item) => this.shape(item, depth + 1)) };
+    }
+    if (kind === "union" && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
+      const variants = this.variants(ty).flatMap((v) => {
+        const type = this.typeRef(v, 0);
+        return type === null ? [] : [{ shape: this.shape(v, depth + 1), type }];
+      });
+      return { kind: "union", variants };
     }
     if (kind === "EnumRef") {
       const name = getStr(this.ut(ty), "enum_name");
@@ -466,6 +487,16 @@ class Resolver {
       }
     }
     return { kind: "other", ty: this.typeStr(ty) };
+  }
+
+  /** The types a tensor or a tuple is made of. */
+  private items(ty: number): number[] {
+    return (getArray(this.ut(ty), "items_ty_idx") ?? []).map((i) => (typeof i === "number" ? i : -1));
+  }
+
+  /** The types a union is made of. */
+  private variants(ty: number): number[] {
+    return (getArray(this.ut(ty), "variants") ?? []).map((v) => getNum(getObject(v), "variant_ty_idx") ?? -1);
   }
 
   /**
@@ -524,32 +555,51 @@ class Resolver {
   /**
    * A type as source, or null for one this does not know how to write. Among
    * those are `bitsN` (the ABI's entry for `bytesN` too, so the name is not
-   * known), maps and unions. An alias is written as the type it stands for,
+   * known) and callables. An alias is written as the type it stands for,
    * which the compiler takes for it and lays out the same way, unless it has
    * its own serializer: then the two are laid out differently, and it is not
    * written at all.
    */
   private typeRef(ty: number, depth: number): TypeRef | null {
-    if (depth > 6) return null;
+    if (depth > 6 || --this.shapeBudget <= 0) return null;
     const e = this.ut(ty);
     const kind = this.kind(ty);
     const builtin = (name: string, args: TypeRef[] = []): TypeRef => ({ name, declared: false, args });
+    const made = (of: number[], as: (args: TypeRef[]) => TypeRef): TypeRef | null => {
+      const args = of.map((t) => this.typeRef(t, depth + 1)).filter((ref) => ref !== null);
+      return args.length === 0 || args.length < of.length ? null : as(args);
+    };
     switch (kind) {
       case "bool":
       case "coins":
       case "address":
       case "cell":
       case "string":
+      case "slice":
         return builtin(kind);
+      case "addressAny":
+        return builtin("any_address");
+      case "nullLiteral":
+        return builtin("null");
       case "intN":
       case "uintN":
       case "varintN":
       case "varuintN":
         return builtin(this.typeName(ty));
-      case "cellOf": {
-        const inner = this.typeRef(getNum(e, "inner_ty_idx") ?? -1, depth + 1);
-        return inner === null ? null : builtin("Cell", [inner]);
-      }
+      case "cellOf":
+        return made([getNum(e, "inner_ty_idx") ?? -1], (args) => builtin("Cell", args));
+      case "arrayOf":
+        return made([getNum(e, "inner_ty_idx") ?? -1], (args) => builtin("array", args));
+      case "lispListOf":
+        return made([getNum(e, "inner_ty_idx") ?? -1], (args) => builtin("lisp_list", args));
+      case "mapKV":
+        return made([getNum(e, "key_ty_idx") ?? -1, getNum(e, "value_ty_idx") ?? -1], (args) => builtin("map", args));
+      case "tensor":
+        return made(this.items(ty), (args) => ({ ...builtin("", args), form: "tensor" }));
+      case "shapedTuple":
+        return made(this.items(ty), (args) => ({ ...builtin("", args), form: "tuple" }));
+      case "union":
+        return made(this.variants(ty), (args) => ({ ...builtin("", args), form: "union" }));
       case "EnumRef": {
         const name = getStr(e, "enum_name");
         return name === undefined ? null : { name, declared: true, args: [] };
@@ -563,7 +613,7 @@ class Resolver {
         return { ...builtin("address"), nullable: true };
       case "nullable": {
         const inner = this.typeRef(getNum(e, "inner_ty_idx") ?? -1, depth + 1);
-        return inner === null || inner.nullable ? null : { ...inner, nullable: true };
+        return inner === null || inner.nullable || inner.form === "union" ? null : { ...inner, nullable: true };
       }
       case "AliasRef": {
         const target = this.resolveAlias(ty);

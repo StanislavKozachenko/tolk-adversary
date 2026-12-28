@@ -69,7 +69,7 @@ describe("names from the ABI", () => {
   it("writes the contract name in backticks in the stub deploy too", () => {
     const src = generate((abi) => {
       abi.contract_name = "my contract";
-      abi.unique_types.push({ kind: "bitsN", n: 7 });
+      abi.unique_types.push({ kind: "callable" });
       fieldsOf(abi, 0).push({ name: "odd", ty_idx: 3 });
     });
     expect(src).toContain("fun deployTarget(): (`my contract`, address) {");

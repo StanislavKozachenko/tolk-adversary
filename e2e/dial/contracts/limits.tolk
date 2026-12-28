@@ -13,11 +13,32 @@ type Shelf<T> = Box<T>
 
 type Span = Limits
 
+struct (0x01) Paused {
+    since: uint32
+}
+
+struct (0x02) Running {
+    limits: Limits
+}
+
+struct Lists {
+    levels: array<Limits>
+    pair: (int32, Limits)
+    range: [uint8, Mode]
+    state: Paused | Running
+    either: uint32 | bool
+    flags: bits3
+    prices: Cell<map<uint32, Limits>>
+    history: Cell<Paused | Running>
+    spans: Cell<array<Span>>
+}
+
 // In a cell of their own: a storage has room for four references.
 struct Hashes {
     digest: Cell<bytes32>
     sealed: Cell<Box<bytes8>>
     others: Cell<Others>
+    lists: Cell<Lists>
 }
 
 struct Others {
