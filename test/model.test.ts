@@ -309,6 +309,35 @@ describe("resolver", () => {
     ]);
   });
 
+  it("leaves out a field with a default, unless it holds the owner or the signer's key", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "address" }, // 3
+      { kind: "uintN", n: 256 }, // 4
+      { kind: "StructRef", struct_name: "Limits" }, // 5
+      { kind: "cellOf", inner_ty_idx: 5 }, // 6
+      { kind: "bitsN", n: 512 }, // 7
+      { kind: "StructRef", struct_name: "Signed" }, // 8
+      { kind: "callable" }, // 9
+    );
+    const limits = [{ name: "max", ty_idx: 0, default_value: { kind: "int", v: "9" } }, { name: "min", ty_idx: 0 }];
+    abi.declarations.push(
+      { kind: "struct", name: "Limits", ty_idx: 5, fields: limits },
+      { kind: "struct", name: "Signed", ty_idx: 8, fields: [{ name: "signature", ty_idx: 7 }, { name: "ping", ty_idx: 2 }] },
+    );
+    abi.incoming_messages = [{ body_ty_idx: 8 }];
+    const byDefault = { default_value: { kind: "int", v: "1" } };
+    fieldsOf(abi, 0).push(
+      { name: "revision", ty_idx: 0, ...byDefault },
+      { name: "callback", ty_idx: 9, ...byDefault },
+      { name: "owner", ty_idx: 3, ...byDefault },
+      { name: "publicKey", ty_idx: 4, ...byDefault },
+      { name: "limits", ty_idx: 6 },
+    );
+    const src = generateAdversarialTests(resolveAbiObject(abi), { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
+    expect(src).toContain("Mini.fromStorage(Storage { id: 0, owner: deployer.address, publicKey: kp.publicKey, limits: Limits { min: 0 }.toCell() });");
+  });
+
   it("resolves tuples, unions and cells of these, leaving out a variant that can't be written", () => {
     const abi = miniAbi();
     abi.unique_types.push(

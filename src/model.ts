@@ -48,6 +48,8 @@ export interface Field {
    * made of, so the generator can build one. Absent on message fields.
    */
   shape?: Shape;
+  /** The storage struct declares a default for the field. */
+  hasDefault?: true;
 }
 
 /**
@@ -67,6 +69,8 @@ export interface TypeRef {
 export interface NamedShape {
   name: string;
   shape: Shape;
+  /** The struct declares a default for the field, so a literal can leave it out. */
+  hasDefault?: true;
 }
 
 /** What a value of a type is made of, with aliases followed. */
@@ -424,6 +428,18 @@ class Resolver {
     return out;
   }
 
+  /** The names of the fields that the struct at `ty` declares a default for. */
+  private defaults(ty: number): Set<string> {
+    const fields = getArray(this.declByName.get(this.structName(ty) ?? ""), "fields") ?? [];
+    return new Set(
+      fields.flatMap((f) => {
+        const field = getObject(f);
+        const name = getStr(field, "name");
+        return name !== undefined && getObject(field?.["default_value"]) !== undefined ? [name] : [];
+      }),
+    );
+  }
+
   private fields(ty: number, mono: number[] | undefined): Field[] {
     return this.rawFields(ty, mono).map(([name, fty]) => ({ name, ty: this.typeStr(fty) }));
   }
@@ -432,8 +448,9 @@ class Resolver {
   storageSchema(tyIdx: number | undefined): StorageSchema {
     if (tyIdx === undefined) return { structName: null, fields: [], absent: true };
     const ty = this.resolveAlias(tyIdx);
+    const defaults = this.defaults(ty);
     const fields = this.rawFields(ty, this.monomorph(ty)).map(
-      ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0) }),
+      ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0), ...(defaults.has(name) ? { hasDefault: true } : {}) }),
     );
     return { structName: this.structName(ty) ?? null, fields };
   }
@@ -446,10 +463,10 @@ class Resolver {
     // recurse forever and a wide one cannot blow up into a huge literal.
     this.shapeBudget--;
     if (kind === "StructRef" && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
-      const fields = this.rawFields(ty, this.monomorph(ty)).map(([name, fty]) => ({
-        name,
-        shape: this.shape(fty, depth + 1),
-      }));
+      const defaults = this.defaults(ty);
+      const fields = this.rawFields(ty, this.monomorph(ty)).map(
+        ([name, fty]): NamedShape => ({ name, shape: this.shape(fty, depth + 1), ...(defaults.has(name) ? { hasDefault: true } : {}) }),
+      );
       const typeArgs = this.typeArgs(ty, 0);
       const zeroBits = typeArgs === null ? this.zeroBits(ty, 0) : null;
       return {
