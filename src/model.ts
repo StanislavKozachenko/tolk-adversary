@@ -730,16 +730,23 @@ class Resolver {
   }
 
   /**
-   * The messages inside the wrapper struct at `ty`: its fields that are a union,
-   * or when it has none, those of the structs in it, and then of the cells. Unions of
-   * anything but structs with an opcode only count as a field of the wrapper
-   * itself: further in, they are data. Without any union, structs with an opcode
-   * are looked for in the same way.
+   * The messages inside the wrapper struct at `ty`: its fields that are a union
+   * with an opcode, or when it has none, those of the structs in it, and then of
+   * the cells. Without any, structs with an opcode are looked for in the same
+   * way. Unions of anything else only count when there is no opcode at all, and
+   * as a field of the wrapper itself: otherwise they are data.
    */
   private requests(ty: number): Request[] {
-    const unions = this.search(ty, (t, nested) => this.kind(t) === "union" && (!nested || this.hasOpcodes(t)), [], new Set());
-    if (unions.length > 0) return unions;
-    return this.search(ty, (t) => this.structPrefix(t) !== undefined, [], new Set());
+    const union = (t: number): boolean => this.kind(t) === "union";
+    for (const wanted of [
+      (t: number): boolean => union(t) && this.hasOpcodes(t),
+      (t: number): boolean => this.structPrefix(t) !== undefined,
+      (t: number, nested: boolean): boolean => union(t) && !nested,
+    ]) {
+      const found = this.search(ty, wanted, [], new Set());
+      if (found.length > 0) return found;
+    }
+    return [];
   }
 
   private search(ty: number, wanted: (ty: number, nested: boolean) => boolean, path: PathStep[], seen: Set<number>): Request[] {
