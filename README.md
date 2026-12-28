@@ -96,6 +96,19 @@ npx tolk-adversary inspect path/to/Contract.json
 npx tolk-adversary generate path/to/Contract.json --project . --out tests/adversarial.test.tolk
 ```
 
+All of it in a project from `acton new --template counter`:
+
+```sh
+acton build --output-abi build/abi
+acton wrapper Counter
+npx tolk-adversary generate build/abi/Counter.json --out tests/adversarial.test.tolk
+acton fmt tests/adversarial.test.tolk
+acton test tests/adversarial.test.tolk
+```
+
+The file is not laid out the way `acton fmt` does it, and the CI workflow of a new
+Acton project runs `acton fmt --check`: format the file before you commit it.
+
 `generate` reads the project's Acton-generated wrapper (`wrappers/<Contract>.gen.tolk`)
 to learn the storage struct and its import, so run it from (or point `--project`
 at) the Acton project the ABI came from, after `acton wrapper <Contract>` (or
