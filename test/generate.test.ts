@@ -22,9 +22,24 @@ describe("generate", () => {
     expect(src).toContain("fun deployTarget(): (JettonMinter, address)");
     expect(src).toContain("JettonMinter.fromStorage(MinterStorage {");
     expect(src).toContain("totalSupply: 0");
-    expect(src).toContain("adminAddress: null");
+    expect(src).toContain("adminAddress: deployer.address");
     expect(src).toContain("metadata: beginCell().endCell()");
     expect(src).not.toContain("TODO: deploy");
+  });
+
+  it.each([
+    ["owner", "address", "deployer.address"],
+    ["ownerAddress", "address?", "deployer.address"],
+    ["admin_address", "any_address", "deployer.address"],
+    ["adminAddr", "address", "deployer.address"],
+    ["owner", "uint256", "0"],
+    ["nextAdminAddress", "address?", "null"],
+    ["previousOwner", "address", "address.fromWorkchainAndHash(0, 0)"],
+  ])("stores for a field %s: %s the value %s", (name, ty, value) => {
+    const contract = { ...loadFixture("JettonMinter"), storage: { structName: "S", fields: [{ name, ty }] } };
+    const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/JettonMinter.gen", storageModule: "../contracts/storage" });
+    expect(src).toContain(`JettonMinter.fromStorage(S { ${name}: ${value} });`);
+    expect(src.includes("// The owner or admin in it is the deployer")).toBe(value === "deployer.address");
   });
 
   it("emits an unknown-opcode test asserting the real invalid-message code", () => {
@@ -219,7 +234,7 @@ describe("generate", () => {
         { name: "nothing", ty: "Nothing", shape: { kind: "struct", name: "Nothing", fields: [] } },
       ]);
       expect(src).toContain(
-        "Dial.fromStorage(Storage { id: 0, limits: { min: 0, window: { owner: null } }, mode: Mode.Idle, updatedAt: 0, nothing: {} });",
+        "Dial.fromStorage(Storage { id: 0, limits: { min: 0, window: { owner: deployer.address } }, mode: Mode.Idle, updatedAt: 0, nothing: {} });",
       );
       expect(src).not.toContain("TODO: deploy");
     });

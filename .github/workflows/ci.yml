@@ -136,13 +136,12 @@ jobs:
             grep -E '^  (✓|✗) ' build/test.log | sed -E 's/^  //; s/ [0-9.]+[^ 0-9.]*s$//' | diff -u expected.txt -
           done
 
-      # The counter checks the sender before it reads a message's fields, and the
-      # deployer is not the placeholder owner: both truncated bodies stop there
-      # (exit code 100) and their tests fail, asking for exit code 9.
-      - name: Check why the counter's truncated-body tests fail
+      # The counter checks the sender before it reads a message's fields: the
+      # owner in its storage has to be the sender for the tests to get to them.
+      - name: Check the counter's owner
         working-directory: e2e/counter
         run: |
-          test "$(grep -c 'exit_code=100 aborted' build/test.log)" = 2
+          grep -F 'Storage { id: 0, owner: deployer.address, counter: 0 }' tests/adversarial.test.tolk
           test "$(grep -cF 'expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 9 });' tests/adversarial.test.tolk)" = 2
 
       # The dial project is only worth running if its opcodes went out at 8 bits
@@ -241,6 +240,8 @@ jobs:
           # With nothing to read them for, the lazy message's fields are not read.
           without enveloped:Relay 'rejects a truncated SetLimit body' '/throw Errors.ZeroLimit;/d'
           without enveloped:Relay 'rejects an unknown opcode' '/throw Errors.ZeroLimit;/{n;s/$/\n        else => {}/}'
+          # Both messages stop at the owner check, before their fields.
+          without counter:Counter 'rejects a truncated .* body' 's/storage.owner == in.senderAddress/storage.owner != in.senderAddress/'
           without wallet:Purse 'rejects a wrong signature$' '/{ return; }/d'
           without wallet:Purse 'rejects a wrong signature (external)' '/throw Errors.InvalidSignature;/d'
 
