@@ -28,6 +28,7 @@ struct Lists {
     state: Paused | Running
     either: uint32 | bool
     flags: bits3
+    private checked: bool = true
     prices: Cell<map<uint32, Limits>>
     history: Cell<Paused | Running>
     spans: Cell<array<Span>>

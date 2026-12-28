@@ -19,6 +19,7 @@ struct Storage {
     hashes: Cell<Hashes>
     boxed: Cell<Box<Span?>>
     shelf: Shelf<Limits>
+    private revision: uint16 = 3
 }
 
 fun Storage.load(): Storage {

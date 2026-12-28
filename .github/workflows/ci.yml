@@ -163,7 +163,8 @@ jobs:
       # files that declare them, the bits and bytes, the generic struct over
       # bytes and the nullable in a cell built through the four helpers, the other generic struct written
       # with its type argument (the alias in it as its target, the nullable as
-      # `?`) and the generic alias as the struct it stands for.
+      # `?`) and the generic alias as the struct it stands for. The private fields
+      # have a default and are left out: with them the file would not compile.
       - name: Check the synthesized dial deploy
         working-directory: e2e/dial
         run: |

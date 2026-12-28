@@ -24,7 +24,7 @@
  */
 
 import { hasControlChar } from "./abi";
-import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, OuterCell, Shape, TypeRef } from "./model";
+import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, NamedShape, OuterCell, Shape, TypeRef } from "./model";
 
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
@@ -263,14 +263,35 @@ function storageLiteral(
   used = nothingUsed(),
 ): string | null {
   if (structName === null) return null;
-  if (fields.length === 0) return `${ident(structName)} {}`;
+  const literal = structLiteral(
+    fields.map((f) => ({ ...f, shape: f.shape ?? { kind: "other", ty: f.ty } })),
+    used,
+    keyPath,
+  );
+  return literal === null ? null : `${ident(structName)} ${literal}`;
+}
+
+/**
+ * `{ field: placeholder, ... }`, or null if a field can't be synthesized. A field
+ * with a default is left out: the contract's own value is better than a made-up
+ * one, and the field may be private, which the ABI does not say and which can't
+ * be set from a test. The owner and the signer's key are needed all the same.
+ */
+function structLiteral(fields: NamedShape[], used: Used, keyPath: string[] | null): string | null {
   const parts: string[] = [];
   for (const f of fields) {
-    const v = shapePlaceholder(f.shape ?? { kind: "other", ty: f.ty }, used, keyPathIn(keyPath, f.name), f.name);
+    const key = keyPathIn(keyPath, f.name);
+    if (f.hasDefault && key === null && !isOwner(f.name, f.shape)) continue;
+    const v = shapePlaceholder(f.shape, used, key, f.name);
     if (v === null) return null;
     parts.push(`${ident(f.name)}: ${v}`);
   }
-  return `${ident(structName)} { ${parts.join(", ")} }`;
+  return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
+}
+
+/** Is this field the account that restricted messages are taken from? */
+function isOwner(name: string, shape: Shape): boolean {
+  return shape.kind === "other" && OWNER.test(name) && ADDRESS.test(shape.ty);
 }
 
 /** What is left of the path to the key inside the field `name`, or null when it does not lead there. */
@@ -295,15 +316,8 @@ function publicKeyValue(ty: string, used: Used): string {
  */
 function shapePlaceholder(shape: Shape, used: Used, keyPath: string[] | null, name = ""): string | null {
   switch (shape.kind) {
-    case "struct": {
-      const parts: string[] = [];
-      for (const f of shape.fields) {
-        const v = shapePlaceholder(f.shape, used, keyPathIn(keyPath, f.name), f.name);
-        if (v === null) return null;
-        parts.push(`${ident(f.name)}: ${v}`);
-      }
-      return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
-    }
+    case "struct":
+      return structLiteral(shape.fields, used, keyPath);
     case "enum":
       if (shape.member === null) return null;
       used.types.add(shape.name);
@@ -319,7 +333,7 @@ function shapePlaceholder(shape: Shape, used: Used, keyPath: string[] | null, na
     case "union":
       return unionPlaceholder(shape.variants, used);
     case "other":
-      if (OWNER.test(name) && ADDRESS.test(shape.ty)) return "deployer.address";
+      if (isOwner(name, shape)) return "deployer.address";
       return keyPath ? publicKeyValue(shape.ty, used) : placeholder(shape.ty, used);
   }
 }
