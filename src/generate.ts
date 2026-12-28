@@ -168,14 +168,14 @@ function imports(opts: GenerateOptions, ctx: Ctx): string {
 function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   const { structName, fields } = c.storage;
   const keyPath = ctx.keyed ? ctx.publicKeyPath : null;
-  const used = new Set<Helper>();
+  const used = nothingUsed();
   // Without storage the wrapper's `fromStorage` takes no storage argument.
   // A signed contract whose key field is not known would only ever see signatures it refuses.
   const keyMissing = ctx.keyed && keyPath === null;
   const literal = c.storage.absent ? "" : storageLiteral(structName, fields, keyPath, used);
   const owned = literal?.includes("deployer.address") ? ["// The owner or admin in it is the deployer, the sender of the tests' messages."] : [];
   // The helpers the literal calls, in a fixed order, ahead of the deploy.
-  const helpers = HELPER_NAMES.filter((h) => used.has(h)).map((h) => HELPERS[h]);
+  const helpers = HELPER_NAMES.filter((h) => used.helpers.has(h)).map((h) => HELPERS[h]);
 
   if (literal === null || keyMissing) {
     return [
@@ -241,16 +241,26 @@ const HELPERS = {
 type Helper = keyof typeof HELPERS;
 const HELPER_NAMES = Object.keys(HELPERS) as Helper[];
 
+/** What a synthesized deploy refers to: the helpers it calls and the declared types it names. */
+interface Used {
+  helpers: Set<Helper>;
+  types: Set<string>;
+}
+
+function nothingUsed(): Used {
+  return { helpers: new Set(), types: new Set() };
+}
+
 /**
  * A `Struct { field: placeholder, ... }` literal, or null if any field can't be
- * synthesized. The field at `keyPath` gets the signer's public key. The helpers it calls are added to `used` (which may also receive
- * some when the result is null).
+ * synthesized. The field at `keyPath` gets the signer's public key. What it refers to is
+ * added to `used` (which may also receive something when the result is null).
  */
 function storageLiteral(
   structName: string | null,
   fields: Field[],
   keyPath: string[] | null,
-  used: Set<Helper> = new Set(),
+  used = nothingUsed(),
 ): string | null {
   if (structName === null) return null;
   if (fields.length === 0) return `${ident(structName)} {}`;
@@ -269,9 +279,9 @@ function keyPathIn(keyPath: string[] | null, name: string): string[] | null {
 }
 
 /** The signer's public key as a value of the field that holds it (`KeyPair` has it as a number). */
-function publicKeyValue(ty: string, used: Set<Helper>): string {
+function publicKeyValue(ty: string, used: Used): string {
   if (!BITS.test(ty)) return "kp.publicKey";
-  used.add("placeholderBits");
+  used.helpers.add("placeholderBits");
   return "placeholderBits(beginCell().storeUint(kp.publicKey, 256).endCell().beginParse())";
 }
 
@@ -283,7 +293,7 @@ function publicKeyValue(ty: string, used: Set<Helper>): string {
  * `name` is the name of the field: the owner or admin is the deployer, which is
  * the sender of the tests' messages, so that they get past the owner check.
  */
-function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | null, name = ""): string | null {
+function shapePlaceholder(shape: Shape, used: Used, keyPath: string[] | null, name = ""): string | null {
   switch (shape.kind) {
     case "struct": {
       const parts: string[] = [];
@@ -295,9 +305,19 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | n
       return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
     }
     case "enum":
-      return shape.member === null ? null : `${ident(shape.name)}.${ident(shape.member)}`;
+      if (shape.member === null) return null;
+      used.types.add(shape.name);
+      return `${ident(shape.name)}.${ident(shape.member)}`;
     case "cell":
-      return cellPlaceholder(shape.inner, used, keyPath);
+      return cellPlaceholder(shape.inner, shape.type ?? null, used, keyPath);
+    case "tensor":
+    case "tuple": {
+      const items = shape.items.map((item) => shapePlaceholder(item, used, null));
+      if (items.length === 0 || items.includes(null)) return null;
+      return shape.kind === "tensor" ? `(${items.join(", ")})` : `[${items.join(", ")}]`;
+    }
+    case "union":
+      return unionPlaceholder(shape.variants, used);
     case "other":
       if (OWNER.test(name) && ADDRESS.test(shape.ty)) return "deployer.address";
       return keyPath ? publicKeyValue(shape.ty, used) : placeholder(shape.ty, used);
@@ -305,46 +325,72 @@ function shapePlaceholder(shape: Shape, used: Set<Helper>, keyPath: string[] | n
 }
 
 /**
+ * A value of a union: `null` when it may be that, otherwise its first variant
+ * that can be built. The compiler has to see which variant is meant, so the type
+ * is written out: a struct by name, anything else that does not carry its type as a cast.
+ */
+function unionPlaceholder(variants: { shape: Shape; type: TypeRef }[], used: Used): string | null {
+  if (variants.some((v) => v.type.name === "null" && !v.type.declared)) return "null";
+  for (const { shape, type } of variants) {
+    const own = nothingUsed();
+    const value = shapePlaceholder(shape, own, null);
+    // A helper takes its type from where the value goes, which is the whole union here.
+    if (value === null || (shape.kind !== "struct" && own.helpers.size > 0)) continue;
+    const typed = shape.kind === "enum" ? value : shape.kind === "struct" ? `${typeSource(type, own)} ${value}` : `${value} as ${typeSource(type, own)}`;
+    own.helpers.forEach((h) => used.helpers.add(h));
+    own.types.forEach((t) => used.types.add(t));
+    return typed;
+  }
+  return null;
+}
+
+/**
  * A `Cell<T>` value: the placeholder of `T`, `.toCell()`. Unlike a field, the
  * receiver of a method call gives the compiler no type to infer, so `T` is
  * written out: a struct by name, with its type arguments when it is generic, a
- * scalar as a cast (an enum's member has its type already). Bits, whose type can't be named (see {@link HELPERS}), go
- * through a helper that returns the cell.
+ * scalar, a map, an array, a tuple or a union as a cast (an enum's member has its
+ * type already). Bits, whose type can't be named (see {@link HELPERS}), go
+ * through a helper that returns the cell. `type` is `T`, if it can be written.
  */
-function cellPlaceholder(inner: Shape, used: Set<Helper>, keyPath: string[] | null): string | null {
+function cellPlaceholder(inner: Shape, type: TypeRef | null, used: Used, keyPath: string[] | null): string | null {
   if (inner.kind === "other" && BITS.test(inner.ty)) {
     const zeros = zeroBits(Number(BITS.exec(inner.ty)?.[1]));
     if (zeros === null) return null;
-    used.add("placeholderBitsCell");
+    used.helpers.add("placeholderBitsCell");
     return `placeholderBitsCell(${zeros})`;
   }
   if (inner.kind === "struct" && inner.typeArgs === null) {
     // `.toCell()` needs the arguments, which can't be written: read the struct from zeros instead.
     const zeros = zeroBits(inner.zeroBits ?? 0);
     if (zeros === null || keyPath) return null;
-    used.add("placeholderStructCell");
+    used.helpers.add("placeholderStructCell");
     return `placeholderStructCell(${zeros})`;
   }
   const value = shapePlaceholder(inner, used, keyPath);
   if (value === null) return null;
   if (inner.kind === "struct") {
     if (inner.name === "") return null;
-    return `${typeSource({ name: inner.name, declared: true, args: inner.typeArgs ?? [] })} ${value}.toCell()`;
+    return `${typeSource({ name: inner.name, declared: true, args: inner.typeArgs ?? [] }, used)} ${value}.toCell()`;
   }
   if (inner.kind === "enum") return `${value}.toCell()`;
   if (inner.kind === "other" && inner.ty.endsWith("?") && !keyPath) {
-    used.add("placeholderNullCell");
+    used.helpers.add("placeholderNullCell");
     return "placeholderNullCell()";
   }
   if (inner.kind === "other" && SCALAR.test(inner.ty)) return `(${value} as ${inner.ty}).toCell()`;
+  if (type !== null) return `(${value} as ${typeSource(type, used)}).toCell()`;
   return null;
 }
 
-/** A type written out: `Limits`, `W<int32>`, `Pair<Limits, Cell<Mode>>`, `W<uint8?>`. */
-function typeSource(ref: TypeRef): string {
-  const name = ref.declared ? ident(ref.name) : ref.name;
-  const args = ref.args.length === 0 ? "" : `<${ref.args.map(typeSource).join(", ")}>`;
-  return `${name}${args}${ref.nullable ? "?" : ""}`;
+/** A type written out: `Limits`, `W<int32>`, `Pair<Limits, Cell<Mode>>`, `W<uint8?>`, `(int8, bool)`, `A | null`. */
+function typeSource(ref: TypeRef, used: Used): string {
+  const args = ref.args.map((arg) => typeSource(arg, used));
+  const suffix = ref.nullable ? "?" : "";
+  if (ref.form === "union") return args.join(" | ");
+  if (ref.form === "tensor") return `(${args.join(", ")})${suffix}`;
+  if (ref.form === "tuple") return `[${args.join(", ")}]${suffix}`;
+  if (ref.declared) used.types.add(ref.name);
+  return `${ref.declared ? ident(ref.name) : ref.name}${args.length === 0 ? "" : `<${args.join(", ")}>`}${suffix}`;
 }
 
 /** Type names that are written the same way in Tolk source as in the model. */
@@ -355,50 +401,44 @@ const ADDRESS = /^(address\??|any_address)$/;
 /** What the model calls both `bitsN` and `bytesN`: N is in bits either way. */
 const BITS = /^bits(\d+)$/;
 
-/** A slice of `n` zero bits, or null if a hex literal can't give that many. */
+/** A slice of `n` zero bits, or null for none or more than a cell has. */
 function zeroBits(n: number): string | null {
-  // A hex literal has 4 bits per digit, a cell at most 1023 bits.
-  return n > 0 && n <= 1023 && n % 4 === 0 ? `"${"0".repeat(n / 4)}".hexToSlice()` : null;
+  if (n <= 0 || n > 1023) return null;
+  // A hex literal has 4 bits per digit.
+  if (n % 4 === 0) return `"${"0".repeat(n / 4)}".hexToSlice()`;
+  return `beginCell()${storeZeros(n)}.endCell().beginParse()`;
+}
+
+/** The calls that store `n` zero bits; `storeUint` takes up to 256 of them. */
+function storeZeros(n: number): string {
+  let calls = "";
+  for (let left = n; left > 0; left -= 256) calls += `.storeUint(0, ${Math.min(left, 256)})`;
+  return calls;
 }
 
 /**
  * The types the synthesized deploy refers to by name — enums, structs inside a
- * `Cell<…>` and what the type arguments of those structs name — which the
- * generated file therefore has to import. Empty when the deploy is a stub.
+ * `Cell<…>` or a union and what is named by the types written out there — which
+ * the generated file therefore has to import. Empty when the deploy is a stub.
  */
 export function namedStorageTypes(contract: Contract): string[] {
   const { structName, fields } = contract.storage;
   const keyPath = isKeyed(contract) ? contract.signature.publicKeyPath : null;
-  if (contract.storage.absent || storageLiteral(structName, fields, keyPath) === null) return [];
+  const used = nothingUsed();
+  if (contract.storage.absent || storageLiteral(structName, fields, keyPath, used) === null) return [];
   if (contract.signature.wrapped && keyPath === null) return [];
-  const names = new Set<string>();
-  const visitRef = (ref: TypeRef): void => {
-    if (ref.declared) names.add(ref.name);
-    ref.args.forEach(visitRef);
-  };
-  const visit = (shape: Shape, inCell: boolean): void => {
-    if (shape.kind === "enum") names.add(shape.name);
-    else if (shape.kind === "cell") visit(shape.inner, true);
-    else if (shape.kind === "struct") {
-      // Read from zeros, not written: neither it nor its fields are named.
-      if (inCell && shape.typeArgs === null) return;
-      if (inCell) visitRef({ name: shape.name, declared: true, args: shape.typeArgs ?? [] });
-      for (const f of shape.fields) visit(f.shape, false);
-    }
-  };
-  for (const f of fields) if (f.shape) visit(f.shape, false);
-  return [...names];
+  return [...used.types];
 }
 
 /** A compiling placeholder value for a field type, or null if none fits. */
-function placeholder(ty: string, used: Set<Helper>): string | null {
+function placeholder(ty: string, used: Used): string | null {
   if (ty.endsWith("?")) return "null";
   if (ty === "coins" || ty === "int" || /^(var)?u?int\d+$/.test(ty)) return "0";
   if (ty === "string") return '""';
   if (BITS.test(ty)) {
     const zeros = zeroBits(Number(BITS.exec(ty)?.[1]));
     if (zeros === null) return null;
-    used.add("placeholderBits");
+    used.helpers.add("placeholderBits");
     return `placeholderBits(${zeros})`;
   }
   if (ty === "bool") return "false";
@@ -407,8 +447,8 @@ function placeholder(ty: string, used: Set<Helper>): string | null {
   if (ty === "cell") return "beginCell().endCell()";
   // `RemainingBitsAndRefs`: the rest of the storage cell, here nothing.
   if (ty === "remaining" || ty === "slice") return "createEmptySlice()";
-  if (ty.startsWith("map<")) return "[]";
-  // Arrays, tuples, lisp lists, callables: cannot synthesize generically yet.
+  if (/^(map|array|lisp_list)</.test(ty)) return "[]";
+  // Callables and what the ABI has no type for.
   return null;
 }
 
@@ -531,10 +571,7 @@ function storeLead(f: LeadField): string {
   if (f.kind === "signature") return "";
   if (f.value !== undefined) return `.storeUint(${f.value}, ${f.bits})`;
   if (f.role !== "other") return `.storeUint(${defaultHeaderValue(f.role)}, ${f.bits})`;
-  // `storeUint` takes up to 256 bits.
-  let calls = "";
-  for (let left = f.bits; left > 0; left -= 256) calls += `.storeUint(0, ${Math.min(left, 256)})`;
-  return calls;
+  return storeZeros(f.bits);
 }
 
 /** The function that takes the place of an envelope that can't be written, for the maintainer to complete. */

@@ -366,7 +366,7 @@ describe("generate", () => {
         signature: { wrapped: false, publicKeyPath: null },
       };
       expect(namedStorageTypes(contract)).toEqual([]);
-      for (const bits of [0, 9, 1024]) expect(deploy(boxed(bits))).toContain("TODO: deploy Dial");
+      for (const bits of [0, 1024]) expect(deploy(boxed(bits))).toContain("TODO: deploy Dial");
     });
 
     it("builds any_address and cells of an enum, a string, a cell and nullables", () => {
@@ -387,12 +387,70 @@ describe("generate", () => {
       expect(src.match(/^fun placeholderNullCell<T>\(\): Cell<T\?> \{ return \(null as T\?\)\.toCell\(\); \}$/gm)).toHaveLength(1);
     });
 
+    it("builds arrays, tuples, unions, odd bits and cells of these", () => {
+      const other = (ty: string): Shape => ({ kind: "other", ty });
+      const builtin = (name: string, args: TypeRef[] = []): TypeRef => ({ name, declared: false, args });
+      const named = (name: string): TypeRef => ({ name, declared: true, args: [] });
+      const a = { shape: { kind: "struct", name: "A", fields: [{ name: "x", shape: uint32 }] } as Shape, type: named("A") };
+      const b = { shape: { kind: "struct", name: "B", fields: [] } as Shape, type: named("B") };
+      const mode = { shape: { kind: "enum", name: "Mode", member: "Idle" } as Shape, type: named("Mode") };
+      const num = { shape: uint32, type: builtin("uint32") };
+      const nothing = { shape: other("null"), type: builtin("null") };
+      const unbuilt = { shape: { kind: "struct", name: "C", fields: [{ name: "cb", shape: other("callable") }] } as Shape, type: named("C") };
+      const union = (...variants: { shape: Shape; type: TypeRef }[]): Shape => ({ kind: "union", variants });
+      const field = (name: string, shape: Shape): Field => ({ name, ty: "Thing", shape });
+      const fields = [
+        field("list", other("array<Limits>")),
+        field("lisp", other("lisp_list<int32>")),
+        field("tensor", { kind: "tensor", items: [uint32, { kind: "struct", name: "P", fields: [{ name: "y", shape: other("bool") }] }] }),
+        field("tuple", { kind: "tuple", items: [other("bool"), { kind: "tensor", items: [uint32, uint32] }] }),
+        field("state", union(a, b)),
+        field("scalar", union(num, b)),
+        field("nullable", union(a, b, nothing)),
+        field("mode", union(mode, num)),
+        field("second", union(unbuilt, b)),
+        field("odd", other("bits7")),
+        field("prices", { kind: "cell", inner: other("map<uint32, Limits>"), type: builtin("map", [builtin("uint32"), named("Limits")]) }),
+        field("pair", { kind: "cell", inner: { kind: "tensor", items: [uint32, uint32] }, type: { ...builtin("", [builtin("uint32"), builtin("uint32")]), form: "tensor" } }),
+        field("either", { kind: "cell", inner: union(a, num), type: { ...builtin("", [named("A"), builtin("uint32")]), form: "union" } }),
+      ];
+      expect(deploy(fields)).toContain(
+        "Dial.fromStorage(Storage { " +
+          [
+            "list: []",
+            "lisp: []",
+            "tensor: (0, { y: false })",
+            "tuple: [false, (0, 0)]",
+            "state: A { x: 0 }",
+            "scalar: 0 as uint32",
+            "nullable: null",
+            "mode: Mode.Idle",
+            "second: B {}",
+            "odd: placeholderBits(beginCell().storeUint(0, 7).endCell().beginParse())",
+            "prices: ([] as map<uint32, Limits>).toCell()",
+            "pair: ((0, 0) as (uint32, uint32)).toCell()",
+            "either: (A { x: 0 } as A | uint32).toCell()",
+          ].join(", ") +
+          " });",
+      );
+      const contract: Contract = {
+        name: "Dial",
+        schema: "1.0",
+        messages: [],
+        getters: [],
+        errors: [],
+        storage: { structName: "Storage", fields },
+        signature: { wrapped: false, publicKeyPath: null },
+      };
+      // Neither the struct of the tuple's literal nor the variant that could not be built.
+      expect(namedStorageTypes(contract).sort()).toEqual(["A", "B", "Limits", "Mode"]);
+    });
+
     it.each<[string, Shape]>([
-      ["bits that are not whole hex digits", { kind: "other", ty: "bits7" }],
       ["zero bits", { kind: "other", ty: "bits0" }],
       ["more bits than a cell holds", { kind: "other", ty: "bits1024" }],
-      ["a cell of bits that are not whole hex digits", { kind: "cell", inner: { kind: "other", ty: "bits7" } }],
-      ["an array", { kind: "other", ty: "array<uint32>" }],
+      ["a tuple with an item that can't be built", { kind: "tuple", items: [uint32, { kind: "other", ty: "callable" }] }],
+      ["a union without a variant that can be written", { kind: "union", variants: [] }],
       ["a cell of an enum without members", { kind: "cell", inner: { kind: "enum", name: "Mode", member: null } }],
       ["a cell of an alias the model can't name in source", { kind: "cell", inner: { kind: "other", ty: "map<uint32, cell>" } }],
       ["a cell of something that can't be built", { kind: "cell", inner: { kind: "other", ty: "callable" } }],

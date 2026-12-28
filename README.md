@@ -75,7 +75,7 @@ in `fixtures/`.)
 
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
 coverage checklist from the ABI. In the cases it can't resolve from the ABI
-alone — a deploy it can't synthesize (array or tuple storage fields, for
+alone — a deploy it can't synthesize (a cell with a serializer of its own, for
 example) or a body it can't build around the request — it leaves a `// TODO`.
 
 ## Why
@@ -123,7 +123,8 @@ From a checkout: `npm ci && npm run build`, then `node dist/cli.js …`.
 Each test deploys the contract through a best-effort `deployTarget()` synthesized
 from the storage schema (placeholder values; a generated keypair's public key for
 signature contracts). Nested structs are filled in field by field, enums with
-their first member, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
+their first member, arrays and maps with empty ones, tuples item by item, a union
+with `null` or its first variant, `Cell<T>` with a cell of `T`'s placeholder, `bitsN` and
 `bytesN` with zero bits (through a one-line generic helper written into the
 file, since the ABI does not tell the two apart; Tolk 1.5 has no built-in
 `bytesN`, and one declared there as `type bytes8 = bits64` is an alias like any
@@ -132,7 +133,7 @@ behind them. An address named `owner` or
 `admin` (`ownerAddress`, `admin_address`) is that of the deployer, which the tests
 send from, so that messages only the owner may send get as far as their fields.
 Types the deploy has to name (an enum, the struct
-inside a `Cell<…>` and, when that struct is generic, its type arguments) are
+inside a `Cell<…>` or a union and, when that struct is generic, its type arguments) are
 imported from the project file that declares them; a type argument that is an
 alias is written as the type it stands for, a nullable one as `T?`, and a struct
 over `bitsN` / `bytesN`, whose arguments can't be told apart, is read from zero
@@ -252,17 +253,14 @@ those were verified on the Telegram wallet (`WalletTg`) and run in CI on
 - Only the wrong-signature test is sent to the external entry; the others use the
   internal one (`sendAny`). Cross-channel coverage already exercises the channel
   separation.
-- Storage with array, tuple, `lisp_list` or union fields, or a `bitsN` whose
-  width is not a multiple of 4 bits, falls back to a `// TODO` deploy. So does a
-  `Cell<…>` of a map, and a `Cell<…>` of a generic struct when a type argument
-  is something other than an integer, `coins`, `bool`, `address`, `cell`,
-  `string`, a struct, an enum, a `Cell` of these, a nullable of these or an
-  alias of these (a map, an alias with its own serializer). A `bitsN` / `bytesN`
-  argument works when all the struct holds is integers, `coins`, `bool`, bits
-  and structs of these, in a whole number of hex digits.
-- A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`
-  also falls back to the `// TODO` deploy: a cell built from the alias's target
-  type would compile, but with another layout than the contract's.
+- A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`,
+  or of a map, array, tuple or union with one in it, falls back to a `// TODO`
+  deploy: a cell built from the alias's target type would compile, but with
+  another layout than the contract's.
+- So does a `Cell<…>` whose type has to be written out and has `bitsN` / `bytesN`
+  in it: a map, array, tuple or union of these, or a generic struct with
+  one as a type argument, unless all that struct holds is integers, `coins`,
+  `bool`, bits and structs of these.
 - The ABI does not say which fields are `private`. A deploy that has to set one
   does not compile (``field `Storage.p` is private``): build that storage with
   a method of the struct instead.

@@ -285,6 +285,7 @@ describe("resolver", () => {
       { kind: "alias", name: "Off", ty_idx: 9, target_ty_idx: 0, custom_pack_unpack: null },
     );
     const uint32 = { kind: "other", ty: "uint32" };
+    const type = { name: "uint32", declared: false, args: [] };
     const shapes = (fields: { name: string; ty_idx: number }[]): unknown => {
       const copy = structuredClone(abi);
       fieldsOf(copy, 0).push(...fields);
@@ -295,7 +296,7 @@ describe("resolver", () => {
 
     // The field's own type picks the serializer; a cell of a plain alias is a cell of its target.
     expect(shapes([{ name: "direct", ty_idx: 3 }, { name: "plain", ty_idx: 8 }, { name: "off", ty_idx: 10 }])).toEqual([
-      [uint32, { kind: "cell", inner: uint32 }, { kind: "cell", inner: uint32 }],
+      [uint32, { kind: "cell", inner: uint32, type }, { kind: "cell", inner: uint32, type }],
       false,
     ]);
     expect(shapes([{ name: "packed", ty_idx: 6 }])).toEqual([
@@ -305,6 +306,43 @@ describe("resolver", () => {
     expect(shapes([{ name: "chained", ty_idx: 7 }])).toEqual([
       [{ kind: "cell", inner: { kind: "other", ty: "F2 (own serializer)" } }],
       true,
+    ]);
+  });
+
+  it("resolves tuples, unions and cells of these, leaving out a variant that can't be written", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "bool" }, // 3
+      { kind: "AliasRef", alias_name: "Fancy" }, // 4, with its own serializer
+      { kind: "nullLiteral" }, // 5
+      { kind: "tensor", items_ty_idx: [0, 3] }, // 6
+      { kind: "shapedTuple", items_ty_idx: [3, 6] }, // 7
+      { kind: "union", variants: [{ variant_ty_idx: 4 }, { variant_ty_idx: 2 }, { variant_ty_idx: 5 }] }, // 8
+      { kind: "union", variants: [{ variant_ty_idx: 2 }, { variant_ty_idx: 3 }] }, // 9
+      { kind: "cellOf", inner_ty_idx: 9 }, // 10
+      { kind: "mapKV", key_ty_idx: 0, value_ty_idx: 4 }, // 11
+      { kind: "cellOf", inner_ty_idx: 11 }, // 12
+      { kind: "arrayOf", inner_ty_idx: 6 }, // 13
+      { kind: "cellOf", inner_ty_idx: 13 }, // 14
+    );
+    abi.declarations.push({ kind: "alias", name: "Fancy", ty_idx: 4, target_ty_idx: 0, custom_pack_unpack: { pack_to_builder: true, unpack_from_slice: true } });
+    fieldsOf(abi, 0).push(...[7, 8, 10, 12, 14].map((ty_idx) => ({ name: `f${ty_idx}`, ty_idx })));
+    const ref = (name: string, declared = false) => ({ name, declared, args: [] });
+    const uint32 = { kind: "other", ty: "uint32" };
+    const bool = { kind: "other", ty: "bool" };
+    const ping = { shape: { kind: "struct", name: "Ping", fields: [{ name: "value", shape: uint32 }] }, type: ref("Ping", true) };
+    const pair = { name: "", declared: false, args: [ref("uint32"), ref("bool")], form: "tensor" };
+    expect(resolveAbiObject(abi).storage.fields.slice(1).map((f) => f.shape)).toEqual([
+      { kind: "tuple", items: [bool, { kind: "tensor", items: [uint32, bool] }] },
+      { kind: "union", variants: [ping, { shape: { kind: "other", ty: "null" }, type: ref("null") }] },
+      {
+        kind: "cell",
+        inner: { kind: "union", variants: [ping, { shape: bool, type: ref("bool") }] },
+        type: { name: "", declared: false, args: [ref("Ping", true), ref("bool")], form: "union" },
+      },
+      // The map's values have a layout of their own: a cell of the target's would be another one.
+      { kind: "cell", inner: { kind: "other", ty: "map<uint32, Fancy>" } },
+      { kind: "cell", inner: { kind: "other", ty: "array<(uint32, bool)>" }, type: { name: "array", declared: false, args: [pair] } },
     ]);
   });
 
