@@ -715,6 +715,23 @@ describe("resolver", () => {
       expect(src.match(/rejects a truncated/g)).toHaveLength(1);
     });
 
+    it.each([
+      ["in a cell", 15],
+      ["that is a struct with an opcode", 2],
+    ])("is told from a union without opcodes next to it: one %s", (_, request) => {
+      const src = generateFor([["route", 24], ["request", request]], (abi) => {
+        abi.unique_types.push({
+          kind: "union",
+          variants: [
+            { variant_ty_idx: 9, prefix_num: 0, prefix_len: 1, is_prefix_implicit: true },
+            { variant_ty_idx: 10, prefix_num: 1, prefix_len: 1, is_prefix_implicit: true },
+          ],
+        }); // 24
+      });
+      expect(src.match(/rejects a truncated \w+/g)).toEqual(["rejects a truncated Ping"]);
+      expect(src).toContain("rejects an unknown opcode");
+    });
+
     it("is not looked for forever in a struct that contains itself", () => {
       const src = generate(["self", 5], ["next", 20]);
       expect(src).toContain('// TODO: no "rejects an unknown opcode" test');
