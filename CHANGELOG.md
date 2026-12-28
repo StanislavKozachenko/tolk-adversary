@@ -10,6 +10,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.9.0] - 2026-12-28
+
+### Added
+
+- write cells, unions and enums around a signed request (#131)
+- deploy storages with arrays, tuples, unions and odd bits (#125)
+- make the deployer the owner in the placeholder storage (#123)
+
+### Fixed
+
+- tell a request from a union without opcodes next to it (#129)
+- leave storage fields with a default at their default (#127)
+
+### Changed
+
+- show the steps for a new project (#133)
+
+---
+
 ## [0.8.0] - 2026-12-24
 
 ### Added
