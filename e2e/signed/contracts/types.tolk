@@ -25,12 +25,16 @@ fun Storage.save(self) {
     contract.setData(self.toCell());
 }
 
-// The messages come after other fields: the signature covers `queryId` and the
-// request, not `version`.
-struct Signed<T> {
-    version: uint8
+struct Proof {
     signature: bits512
     queryId: uint64
+}
+
+// The messages come after other fields, the signature among them in a struct:
+// it covers `queryId` and the request, not `version`.
+struct Signed<T> {
+    version: uint8
+    proof: Proof
     request: T
 }
 

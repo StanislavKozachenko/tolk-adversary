@@ -183,13 +183,15 @@ signature is not ignored.
 **Requests inside a wrapper.** When the messages are a field of a wrapper struct,
 also when it is in a nested struct or a `Cell<…>` (`payload: Payload { request:
 Cell<Request> }`), the fields ahead of that one are written too: numbers, `coins`, `bool` and bits
-as zeros, a nullable as `null`, a map as an empty one, an `address` as the zero
-address, a `validUntil` in the future. What
+as zeros, a nullable as `null`, a map, an array or a string as an empty one, an
+`address` as the zero address, an enum as its first member, a union as `null` or its
+first variant, a `Cell<T>` with a placeholder of `T` in it, a `validUntil` in the
+future. The signature may be in a nested struct, as the only `bits512` there. What
 stands after the signature is signed along with the request. Around a request in
 a cell of its own, the fields after it are written as well, since the contract
-reads them before the request. With anything else there (another cell, a
-union), or the signature after the request, the tests build
-their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
+reads them before the request. With anything else there (a plain `cell`, whose
+content the ABI does not tell, or an alias with its own serializer), or the
+signature after the request, the tests build their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
 until it is filled in. A replay header among these fields gets the seqno, expiry
 and subwallet tests too, sent with a message that has no fields of its own; when
 there is none, a `// TODO` says so. The same goes for a header in the messages
@@ -279,9 +281,9 @@ runs them under `acton test`, with acton 1.2.0 (Tolk 1.4) and 1.2.1 (Tolk 1.5):
 (8-bit opcodes, one storage field of each synthesized kind), `e2e/signed`
 (signed requests with a replay header), `e2e/boxed` (the same with the
 request in a cell of its own), `e2e/enveloped` (the replay header in the
-wrapper, next to nullable, map and address fields) and `e2e/wallet` (signed
-requests on both entries). For the last two CI also drops checks from the
-contract in turn (each one of `e2e/enveloped`, both signature checks of
+wrapper, next to nullable, map, address, enum, union and cell fields) and `e2e/wallet` (signed
+requests on both entries). CI also drops checks from the
+contract in turn (each one of `e2e/enveloped`, the signature checks of `e2e/signed` and
 `e2e/wallet`) and expects exactly the test for it to fail; turning the counter's
 owner check around has to fail its two truncated bodies. Each project's
 `expected.txt` lists which generated tests pass. The corpus job runs under acton

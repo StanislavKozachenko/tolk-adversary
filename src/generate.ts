@@ -583,6 +583,7 @@ function leadCalls(envelope: Envelope | undefined): { unsigned: string; signed: 
 function storeLead(f: LeadField): string {
   if (f.kind === "address") return ".storeAddress(address.fromWorkchainAndHash(0, 0))";
   if (f.kind === "signature") return "";
+  if (f.kind === "ref") return `.storeRef(beginCell()${f.fields.map(storeLead).join("")}.endCell())`;
   if (f.value !== undefined) return `.storeUint(${f.value}, ${f.bits})`;
   if (f.role !== "other") return `.storeUint(${defaultHeaderValue(f.role)}, ${f.bits})`;
   return storeZeros(f.bits);
@@ -638,7 +639,8 @@ function bodyLines(requestExpr: string, envelope: Envelope | undefined, signer: 
 
 /** Says what a body has besides the message, for the reader of a test. */
 function describeEnvelope(name: string, lead: LeadField[], outer: OuterCell[]): string {
-  const names = (fields: LeadField[]): string => fields.map((f) => f.name).join(", ");
+  // A union has two entries, its prefix and its value.
+  const names = (fields: LeadField[]): string => fields.map((f) => f.name).filter((n, i, all) => n !== all[i - 1]).join(", ");
   const parts = outer.map(({ before, after }) => {
     const around = [before.length > 0 ? `${names(before)} ahead of it` : "", after.length > 0 ? `${names(after)} after it` : ""];
     const has = around.filter((a) => a !== "").join(" and ");
@@ -758,13 +760,14 @@ function wrapperHeaderFamily(c: Contract, internal: Message[], ctx: Ctx): string
 
 /** The roles of the fields around a message, in all of its cells. */
 function envelopeRoles(e: Envelope): HeaderRole[] {
-  const fields = [...(e.outer ?? []).flatMap((o) => [...o.before, ...o.after]), ...(e.lead ?? [])];
-  return fields.flatMap((f) => (f.kind === "bits" ? [f.role] : []));
+  const roles = (fields: LeadField[]): HeaderRole[] => fields.flatMap((f) => (f.kind === "bits" ? [f.role] : f.kind === "ref" ? roles(f.fields) : []));
+  return roles([...(e.outer ?? []).flatMap((o) => [...o.before, ...o.after]), ...(e.lead ?? [])]);
 }
 
 /** The envelope with this value in the fields that have this role. */
 function withHeaderValue(e: Envelope, role: HeaderRole, value: string): Envelope {
-  const set = (fields: LeadField[]): LeadField[] => fields.map((f) => (f.kind === "bits" && f.role === role ? { ...f, value } : f));
+  const set = (fields: LeadField[]): LeadField[] =>
+    fields.map((f) => (f.kind === "bits" && f.role === role ? { ...f, value } : f.kind === "ref" ? { ...f, fields: set(f.fields) } : f));
   return {
     ...e,
     lead: e.lead && set(e.lead),

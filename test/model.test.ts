@@ -619,6 +619,25 @@ describe("resolver", () => {
         { kind: "mapKV", key_ty_idx: 0, value_ty_idx: 0 }, // 21
         { kind: "addressOpt" }, // 22
         { kind: "addressAny" }, // 23
+        { kind: "cell" }, // 24
+        { kind: "cellOf", inner_ty_idx: 11 }, // 25
+        { kind: "cellOf", inner_ty_idx: 9 }, // 26
+        { kind: "cellOf", inner_ty_idx: 10 }, // 27
+        { kind: "string" }, // 28
+        { kind: "union", variants: [{ variant_ty_idx: 11, prefix_num: 0, prefix_len: 1 }, { variant_ty_idx: 10, prefix_num: 1, prefix_len: 1 }] }, // 29
+        { kind: "nullLiteral" }, // 30
+        { kind: "union", variants: [{ variant_ty_idx: 10, prefix_num: 2, prefix_len: 2 }, { variant_ty_idx: 30, prefix_num: 0, prefix_len: 1 }] }, // 31
+        { kind: "EnumRef", enum_name: "Mode" }, // 32
+        { kind: "uintN", n: 8 }, // 33
+        { kind: "arrayOf", inner_ty_idx: 0 }, // 34
+        { kind: "varuintN", n: 32 }, // 35
+        { kind: "tensor", items_ty_idx: [33, 7] }, // 36
+        { kind: "EnumRef", enum_name: "Signs" }, // 37
+        { kind: "cellOf", inner_ty_idx: 38 }, // 38
+      );
+      abi.declarations.push(
+        { kind: "enum", name: "Mode", ty_idx: 32, encoded_as_ty_idx: 33, members: [{ name: "On", value: "3" }] },
+        { kind: "enum", name: "Signs", ty_idx: 37, encoded_as_ty_idx: 33, members: [{ name: "Minus", value: "-3" }] },
       );
       abi.declarations.push(
         { kind: "struct", name: "Payload", ty_idx: 14, fields: [{ name: "queryId", ty_idx: 6 }, { name: "request", ty_idx: 4 }] },
@@ -649,6 +668,42 @@ describe("resolver", () => {
       expect(generate(["extra", 8], ["dict", 21], ["to", 22], ["any", 23], ["request", 4])).toContain(
         "val body = beginCell().storeUint(0, 1).storeUint(0, 1).storeUint(0, 2).storeUint(0, 2).storeUint(0x1, 32).endCell();",
       );
+    });
+
+    it.each<[string, number, string]>([
+      ["a cell, filled in", 27, "storeRef(beginCell().storeAddress(address.fromWorkchainAndHash(0, 0)).storeUint(blockchain.now() + 1000, 32).endCell())"],
+      ["a string", 28, "storeRef(beginCell().endCell())"],
+      ["a union, as its first variant that can be written", 29, "storeUint(0x1, 1).storeAddress(address.fromWorkchainAndHash(0, 0)).storeUint(blockchain.now() + 1000, 32)"],
+      ["a union with null", 31, "storeUint(0x0, 1)"],
+      ["an enum", 32, "storeUint(3, 8)"],
+      ["an array", 34, "storeUint(0, 9)"],
+      ["a varuint", 35, "storeUint(0, 5)"],
+      ["a tensor", 36, "storeUint(0, 8).storeAddress(address.fromWorkchainAndHash(0, 0))"],
+    ])("comes after %s", (_, ty, calls) => {
+      const src = generate(["extra", ty], ["request", 4]);
+      expect(src).toContain(`val body = beginCell().${calls}.storeUint(0x1, 32).endCell();`);
+      expect(src).toContain("// ahead of the message, Envelope has: extra");
+      expect(src.match(/rejects a truncated/g)).toHaveLength(1);
+    });
+
+    it.each([
+      ["in a cell", 15],
+      ["that is a struct with an opcode", 2],
+    ])("is told from a union without opcodes next to it: one %s", (_, request) => {
+      const src = generate(["route", 29], ["request", request]);
+      expect(src.match(/rejects a truncated \w+/g)).toEqual(["rejects a truncated Ping"]);
+      expect(src).toContain("rejects an unknown opcode");
+    });
+
+    it("is signed when the signature is in a nested struct, from there on", () => {
+      const src = generate(["version", 0], ["auth", 9], ["queryId", 6], ["request", 4]);
+      expect(src).toContain("fun deployTarget(): (Mini, address, KeyPair) {");
+      expect(src).toContain("val request = beginCell().storeUint(0, 64).storeUint(0x1, 32).endCell();");
+      expect(src).toContain("val body = beginCell().storeUint(0, 32).storeSlice(signature).storeSlice(request.beginParse()).endCell();");
+      expect(src).toContain("rejects a wrong signature");
+      const first = generate(["auth", 9], ["request", 4]);
+      expect(first).toContain("val body = beginCell().storeSlice(signature).storeSlice(request.beginParse()).endCell();");
+      expect(first).not.toContain("wrapRequest");
     });
 
     it("stores wide fields in chunks storeUint takes", () => {
@@ -715,23 +770,6 @@ describe("resolver", () => {
       expect(src.match(/rejects a truncated/g)).toHaveLength(1);
     });
 
-    it.each([
-      ["in a cell", 15],
-      ["that is a struct with an opcode", 2],
-    ])("is told from a union without opcodes next to it: one %s", (_, request) => {
-      const src = generateFor([["route", 24], ["request", request]], (abi) => {
-        abi.unique_types.push({
-          kind: "union",
-          variants: [
-            { variant_ty_idx: 9, prefix_num: 0, prefix_len: 1, is_prefix_implicit: true },
-            { variant_ty_idx: 10, prefix_num: 1, prefix_len: 1, is_prefix_implicit: true },
-          ],
-        }); // 24
-      });
-      expect(src.match(/rejects a truncated \w+/g)).toEqual(["rejects a truncated Ping"]);
-      expect(src).toContain("rejects an unknown opcode");
-    });
-
     it("is not looked for forever in a struct that contains itself", () => {
       const src = generate(["self", 5], ["next", 20]);
       expect(src).toContain('// TODO: no "rejects an unknown opcode" test');
@@ -760,7 +798,7 @@ describe("resolver", () => {
       it.each<[string, [string, number][], string]>([
         ["the hash of a single cell", [["signature", 3], ["request", 15]], "crypto.sign(wrong.privateKey, request);"],
         ["what is around the cell", [["signature", 3], ["id", 0], ["request", 15]], "crypto.sign(wrong.privateKey, signed);"],
-        ["a body only the maintainer can build", [["signature", 3], ["extra", 16], ["request", 4]], "wrapRequest(request, wrong);"],
+        ["a body only the maintainer can build", [["signature", 3], ["own", 11], ["request", 4]], "wrapRequest(request, wrong);"],
       ])("covers %s", (_, fields, line) => {
         expect(wrongSignature(generate(...fields))).toContain(line);
       });
@@ -846,10 +884,21 @@ describe("resolver", () => {
       it.each<[string, boolean, [string, number][]]>([
         ["in the wrapper", true, [...header, ["request", 4]]],
         ["next to the cell with the message", true, [["request", 15], ["seqno", 0]]],
-        ["next to a cell the tests can't write", true, [["seqno", 0], ["extra", 16], ["request", 4]]],
+        ["next to a field the tests can't write", true, [["seqno", 0], ["own", 11], ["request", 4]]],
         ["nowhere", false, [["signature", 3], ["validUntil", 0], ["request", 4]]],
       ])("is shown by inspect: %s", (_, shown, fields) => {
         expect(formatSummary(resolve(fields)).includes("Ping  [replay-header]")).toBe(shown);
+      });
+
+      it("is tested in a cell next to the message too", () => {
+        const src = generateFor([["signature", 3], ["header", 40], ["request", 4]], (abi) => {
+          abi.unique_types.push({ kind: "StructRef", struct_name: "Header" }, { kind: "cellOf", inner_ty_idx: 39 });
+          abi.declarations.push({ kind: "struct", name: "Header", ty_idx: 39, fields: [{ name: "seqno", ty_idx: 0 }, { name: "validUntil", ty_idx: 0 }] });
+          (abi.declarations[1] as { fields: unknown[] }).fields = [];
+          abi.thrown_errors = errors;
+        });
+        expect(src).toContain("beginCell().storeRef(beginCell().storeUint(1, 32).storeUint(blockchain.now() + 1000, 32).endCell()).storeUint(0x1, 32).endCell();");
+        expect(src).toContain("beginCell().storeRef(beginCell().storeUint(0, 32).storeUint(blockchain.now() - 1, 32).endCell()).storeUint(0x1, 32).endCell();");
       });
 
       it("gets a TODO when every message has fields, which could fail first", () => {
@@ -872,11 +921,15 @@ describe("resolver", () => {
     });
 
     it.each<[string, boolean, [string, number][]]>([
-      ["another cell next to its cell", false, [["request", 15], ["data", 15]]],
+      ["a cell of anything ahead of it", false, [["extra", 24], ["request", 4]]],
+      ["a cell of a field with its own serializer", false, [["extra", 25], ["request", 4]]],
+      ["a signature in a cell next to it", false, [["auth", 26], ["request", 4]]],
+      ["a signature in a nested struct after it", true, [["request", 4], ["auth", 9]]],
+      ["two that may be the signature", true, [["auth", 9], ["other", 9], ["request", 4]]],
+      ["an enum whose first member is negative", false, [["mode", 37], ["request", 4]]],
+      ["a cell that contains itself", false, [["loop", 38], ["request", 4]]],
       ["a signature after its cell", true, [["request", 15], ["signature", 3]]],
-      ["a cell ahead of it", false, [["extra", 16], ["request", 4]]],
       ["a field with its own serializer ahead of it", false, [["own", 11], ["request", 4]]],
-      ["a signature in a nested struct", false, [["auth", 9], ["request", 4]]],
       ["the signature after it", true, [["request", 4], ["signature", 3]]],
     ])("goes through a TODO stub with %s", (_, signed, fields) => {
       const src = generate(...fields);
