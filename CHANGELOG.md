@@ -10,6 +10,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.10.0] - 2026-12-29
+
+### Added
+
+- test contracts as they are once set up (#139)
+
+### Fixed
+
+- send the storage's default seqno and subwallet id (#137)
+- cast the deployer for an any_address owner (#135)
+
+---
+
 ## [0.9.0] - 2026-12-28
 
 ### Added
