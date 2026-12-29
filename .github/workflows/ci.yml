@@ -157,7 +157,7 @@ jobs:
       # Nested struct, enum, bits256, Cell<T>, string, bytes8, Cell<bytes32>
       # and Cell<Box<bytes8>> (both in a cell of Hashes, next to one of cells of
       # an enum, a string, a cell and a nullable, and one of arrays, tuples,
-      # unions, bits3 and cells of these), any_address, Cell<Box<Span?>>
+      # unions, bits3 and cells of these), any_address (one of them the admin), Cell<Box<Span?>>
       # (Span is an alias of Limits) and Shelf<Limits> (a generic alias of
       # Box<T>) fields, with the enum and the structs in cells imported from the
       # files that declare them, the bits and bytes, the generic struct over
@@ -170,7 +170,7 @@ jobs:
         run: |
           grep -F 'mode: Mode.Idle, limits: { min: 0, max: 0 }, key: placeholderBits("' tests/adversarial.test.tolk
           grep -F '".hexToSlice()), packed: Limits { min: 0, max: 0 }.toCell(), label: "", tag: placeholderBits("0000000000000000".hexToSlice()), hashes: Hashes { digest: placeholderBitsCell("' tests/adversarial.test.tolk
-          grep -F '".hexToSlice()), sealed: placeholderStructCell("0000000000000000".hexToSlice()), others: Others { mode: Mode.Idle.toCell(), text: ("" as string).toCell(), raw: (beginCell().endCell() as cell).toCell(), span: placeholderNullCell(), target: createAddressNone() }.toCell(), lists: Lists { levels: [], pair: (0, { min: 0, max: 0 }), range: [0, Mode.Idle], state: Paused { since: 0 }, either: 0 as uint32, flags: placeholderBits(beginCell().storeUint(0, 3).endCell().beginParse()), prices: ([] as map<uint32, Limits>).toCell(), history: (Paused { since: 0 } as Paused | Running).toCell(), spans: ([] as array<Limits>).toCell() }.toCell() }.toCell(), boxed: Box<Limits?> { item: null }.toCell(), shelf: { item: { min: 0, max: 0 } } }' tests/adversarial.test.tolk
+          grep -F '".hexToSlice()), sealed: placeholderStructCell("0000000000000000".hexToSlice()), others: Others { mode: Mode.Idle.toCell(), text: ("" as string).toCell(), raw: (beginCell().endCell() as cell).toCell(), span: placeholderNullCell(), target: createAddressNone(), admin: deployer.address as any_address }.toCell(), lists: Lists { levels: [], pair: (0, { min: 0, max: 0 }), range: [0, Mode.Idle], state: Paused { since: 0 }, either: 0 as uint32, flags: placeholderBits(beginCell().storeUint(0, 3).endCell().beginParse()), prices: ([] as map<uint32, Limits>).toCell(), history: (Paused { since: 0 } as Paused | Running).toCell(), spans: ([] as array<Limits>).toCell() }.toCell() }.toCell(), boxed: Box<Limits?> { item: null }.toCell(), shelf: { item: { min: 0, max: 0 } } }' tests/adversarial.test.tolk
           grep -Fx 'fun placeholderBits<T>(zeros: slice): T { return zeros as T; }' tests/adversarial.test.tolk
           grep -Fx 'fun placeholderBitsCell<T>(zeros: slice): Cell<T> { return (zeros as T).toCell(); }' tests/adversarial.test.tolk
           grep -Fx 'fun placeholderStructCell<T>(zeros: slice): Cell<T> { return T.fromSlice(zeros).toCell(); }' tests/adversarial.test.tolk

@@ -333,7 +333,8 @@ function shapePlaceholder(shape: Shape, used: Used, keyPath: string[] | null, na
     case "union":
       return unionPlaceholder(shape.variants, used);
     case "other":
-      if (isOwner(name, shape)) return "deployer.address";
+      // Tolk does not turn an `address` into an `any_address` by itself.
+      if (isOwner(name, shape)) return shape.ty === "any_address" ? "deployer.address as any_address" : "deployer.address";
       return keyPath ? publicKeyValue(shape.ty, used) : placeholder(shape.ty, used);
   }
 }
