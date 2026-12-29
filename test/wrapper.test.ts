@@ -2,25 +2,74 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { generateAdversarialTests } from "../src/generate";
+import { generateAdversarialTests, namedStorageTypes } from "../src/generate";
 import { main } from "../src/main";
 import { loadFixture, miniAbi, resolveAbiObject, type MiniAbi } from "./helpers";
 
 const opts = { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" };
 
 describe("deploy through the Acton wrapper", () => {
-  it("builds the deployment storage when the contract declares one (Order)", () => {
+  it("deploys a contract with a storage at deployment as it is once set up (Order)", () => {
     const contract = loadFixture("Order");
     // `storageAtDeployment: OrderStorageHeader`; the runtime storage is OrderStorageInitialized.
     expect(contract.storage.structName).toBe("OrderStorageHeader");
+    expect(contract.setUp?.storage.structName).toBe("OrderStorageInitialized");
     const src = generateAdversarialTests(contract, opts);
+    // The wrapper takes the storage at deployment, and has the code.
     expect(src).toContain(
-      "Order.fromStorage(OrderStorageHeader { multisigAddress: address.fromWorkchainAndHash(0, 0), orderSeqno: 0, remaining: createEmptySlice() });",
+      "val created = Order.fromStorage(OrderStorageHeader { multisigAddress: address.fromWorkchainAndHash(0, 0), orderSeqno: 0, remaining: createEmptySlice() });",
     );
-    expect(src).not.toContain("OrderStorageInitialized");
+    expect(src).toContain("ContractState { code: created.stateInit!.code, data: OrderStorageInitialized { multisigAddress: address.");
+    expect(src).toContain("val target = Order { address: AutoDeployAddress { stateInit }.calculateAddress(), stateInit };");
+    expect(namedStorageTypes(contract)).toContain("OrderStorageInitialized");
   });
 
-  it("builds the deployment storage, which needs no stub here (DnsItem)", () => {
+  /** `Mini` deployed with `Storage { id }`, and with `runtime` as the type of the storage after that. */
+  function withRuntime(runtime: "struct" | "union" | "stub"): MiniAbi {
+    const abi = miniAbi();
+    const prefixed = (ty: number, n: number) => ({ variant_ty_idx: ty, prefix_num: n, prefix_len: 1 });
+    abi.unique_types.push(
+      { kind: "StructRef", struct_name: "Active" }, // 3
+      { kind: "union", variants: [prefixed(1, 0), prefixed(3, 1)] }, // 4
+      { kind: "address" }, // 5
+      { kind: "uintN", n: 256 }, // 6
+      { kind: "callable" }, // 7
+      { kind: "bitsN", n: 512 }, // 8
+      { kind: "StructRef", struct_name: "Signed" }, // 9
+    );
+    const fields = [{ name: "owner", ty_idx: 5 }, { name: "publicKey", ty_idx: 6 }];
+    abi.declarations.push(
+      { kind: "struct", name: "Active", ty_idx: 3, fields: runtime === "stub" ? [...fields, { name: "f", ty_idx: 7 }] : fields },
+      { kind: "struct", name: "Signed", ty_idx: 9, fields: [{ name: "signature", ty_idx: 8 }, { name: "ping", ty_idx: 2 }] },
+    );
+    abi.storage = { storage_ty_idx: runtime === "union" ? 4 : 3, storage_at_deployment_ty_idx: 1 };
+    return abi;
+  }
+
+  it("writes the storage of a set up contract as the variant of a union that it is", () => {
+    const contract = resolveAbiObject(withRuntime("union"));
+    expect(generateAdversarialTests(contract, opts)).toContain("data: (Active { owner: deployer.address, publicKey: 0 } as Storage | Active).toCell() };");
+    expect(namedStorageTypes(contract)).toEqual(["Active", "Storage"]);
+  });
+
+  it("finds the signer's key in the storage of a set up contract", () => {
+    const abi = withRuntime("struct");
+    abi.incoming_messages = [{ body_ty_idx: 9 }];
+    const src = generateAdversarialTests(resolveAbiObject(abi), opts);
+    expect(src).toContain("data: Active { owner: deployer.address, publicKey: kp.publicKey }.toCell() };");
+    expect(src).toContain("val created = Mini.fromStorage(Storage { id: 0 });");
+    expect(src).toContain("return (target, deployer.address, kp);");
+  });
+
+  it("deploys the contract as it starts when its later storage can't be synthesized", () => {
+    const contract = resolveAbiObject(withRuntime("stub"));
+    const src = generateAdversarialTests(contract, opts);
+    expect(src).toContain("val target = Mini.fromStorage(Storage { id: 0 });");
+    expect(src).not.toContain("Active");
+    expect(namedStorageTypes(contract)).toEqual([]);
+  });
+
+  it("builds the deployment storage when a cell in the later one can't be (DnsItem)", () => {
     const src = generateAdversarialTests(loadFixture("DnsItem"), opts);
     expect(src).toContain(
       "DnsItem.fromStorage(ItemStorageNotInitialized { index: 0, collectionAddress: address.fromWorkchainAndHash(0, 0) });",

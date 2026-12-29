@@ -24,7 +24,7 @@
  */
 
 import { hasControlChar } from "./abi";
-import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, NamedShape, OuterCell, Shape, TypeRef } from "./model";
+import type { Contract, Envelope, Field, HeaderField, HeaderRole, LeadField, Message, NamedShape, OuterCell, Shape, StorageSchema, TypeRef } from "./model";
 
 export interface GenerateOptions {
   /** Import specifier for the contract wrapper, e.g. `../wrappers/JettonMinter.gen`. */
@@ -93,7 +93,22 @@ interface Ctx {
   titles: Set<string>;
 }
 
-export function generateAdversarialTests(contract: Contract, opts: GenerateOptions): string {
+/**
+ * The contract as it is deployed: set up, if it works with another storage than
+ * it starts with and both can be synthesized. Before that it refuses or ignores
+ * every message, whatever is in it.
+ */
+function asDeployed(contract: Contract): Contract {
+  const { setUp } = contract;
+  const initial = setUp?.storage.initial;
+  if (!setUp || !initial || storageLiteral(initial.structName, initial.fields, null) === null) return contract;
+  const keyPath = isKeyed(setUp) ? setUp.signature.publicKeyPath : null;
+  const canDeploy = storageLiteral(setUp.storage.structName, setUp.storage.fields, keyPath) !== null && !(isKeyed(setUp) && keyPath === null);
+  return canDeploy ? setUp : contract;
+}
+
+export function generateAdversarialTests(abiContract: Contract, opts: GenerateOptions): string {
+  const contract = asDeployed(abiContract);
   const ctx: Ctx = {
     signed: contract.signature.wrapped,
     keyed: isKeyed(contract),
@@ -173,8 +188,9 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
   // A signed contract whose key field is not known would only ever see signatures it refuses.
   const keyMissing = ctx.keyed && keyPath === null;
   const literal = c.storage.absent ? "" : storageLiteral(structName, fields, keyPath, used);
-  const owned = literal?.includes("deployer.address") ? ["// The owner or admin in it is the deployer, the sender of the tests' messages."] : [];
-  // The helpers the literal calls, in a fixed order, ahead of the deploy.
+  const build = literal === null ? [] : targetLines(c.storage, literal, name, used);
+  const owned = build.some((line) => line.includes("deployer.address")) ? ["// The owner or admin in it is the deployer, the sender of the tests' messages."] : [];
+  // The helpers the literals call, in a fixed order, ahead of the deploy.
   const helpers = HELPER_NAMES.filter((h) => used.helpers.has(h)).map((h) => HELPERS[h]);
 
   if (literal === null || keyMissing) {
@@ -201,7 +217,7 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
       `fun deployTarget(): (${name}, address, KeyPair) {`,
       `    val deployer = testing.treasury("deployer");`,
       `    val kp = crypto.generateKeyPair();`,
-      `    val target = ${name}.fromStorage(${literal});`,
+      ...build,
       `    target.deploy(deployer.address, { value: ${DEPLOY_VALUE} });`,
       `    return (target, deployer.address, kp);`,
       `}`,
@@ -215,11 +231,28 @@ function deployTarget(c: Contract, ctx: Ctx, name: string): string {
     ...owned,
     `fun deployTarget(): (${name}, address) {`,
     `    val deployer = testing.treasury("deployer");`,
-    `    val target = ${name}.fromStorage(${literal});`,
+    ...build,
     `    target.deploy(deployer.address, { value: ${DEPLOY_VALUE} });`,
     `    return (target, deployer.address);`,
     `}`,
   ].join("\n");
+}
+
+/**
+ * The lines that make `target` from the storage literal. The wrapper only takes
+ * the storage a contract is deployed with; for one that is set up, the state is
+ * put together here, with the code from the wrapper.
+ */
+function targetLines(storage: StorageSchema, literal: string, name: string, used: Used): string[] {
+  const { initial, unionType } = storage;
+  if (!initial) return [`    val target = ${name}.fromStorage(${literal});`];
+  const data = unionType ? `(${literal} as ${typeSource(unionType, used)})` : literal;
+  return [
+    `    // The storage of the contract once it is set up. To test it before that, deploy \`created\` instead.`,
+    `    val created = ${name}.fromStorage(${storageLiteral(initial.structName, initial.fields, null, used) ?? ""});`,
+    `    val stateInit = ContractState { code: created.stateInit!.code, data: ${data}.toCell() };`,
+    `    val target = ${name} { address: AutoDeployAddress { stateInit }.calculateAddress(), stateInit };`,
+  ];
 }
 
 /**
@@ -436,12 +469,19 @@ function storeZeros(n: number): string {
  * `Cell<…>` or a union and what is named by the types written out there — which
  * the generated file therefore has to import. Empty when the deploy is a stub.
  */
-export function namedStorageTypes(contract: Contract): string[] {
-  const { structName, fields } = contract.storage;
+export function namedStorageTypes(abiContract: Contract): string[] {
+  const contract = asDeployed(abiContract);
+  const { structName, fields, initial, unionType } = contract.storage;
   const keyPath = isKeyed(contract) ? contract.signature.publicKeyPath : null;
   const used = nothingUsed();
   if (contract.storage.absent || storageLiteral(structName, fields, keyPath, used) === null) return [];
   if (contract.signature.wrapped && keyPath === null) return [];
+  if (initial && structName !== null) {
+    // The file with the storage the wrapper takes may not be the one with this.
+    used.types.add(structName);
+    storageLiteral(initial.structName, initial.fields, null, used);
+    if (unionType) typeSource(unionType, used);
+  }
   return [...used.types];
 }
 
