@@ -42,10 +42,12 @@ struct Hashes {
     lists: Cell<Lists>
 }
 
+@overflow1023_policy("suppress")
 struct Others {
     mode: Cell<Mode>
     text: Cell<string>
     raw: Cell<cell>
     span: Cell<Span?>
     target: any_address
+    admin: any_address
 }

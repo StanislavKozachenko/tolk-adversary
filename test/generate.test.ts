@@ -30,7 +30,7 @@ describe("generate", () => {
   it.each([
     ["owner", "address", "deployer.address"],
     ["ownerAddress", "address?", "deployer.address"],
-    ["admin_address", "any_address", "deployer.address"],
+    ["admin_address", "any_address", "deployer.address as any_address"],
     ["adminAddr", "address", "deployer.address"],
     ["owner", "uint256", "0"],
     ["nextAdminAddress", "address?", "null"],
@@ -39,7 +39,7 @@ describe("generate", () => {
     const contract = { ...loadFixture("JettonMinter"), storage: { structName: "S", fields: [{ name, ty }] } };
     const src = generateAdversarialTests(contract, { wrapperModule: "../wrappers/JettonMinter.gen", storageModule: "../contracts/storage" });
     expect(src).toContain(`JettonMinter.fromStorage(S { ${name}: ${value} });`);
-    expect(src.includes("// The owner or admin in it is the deployer")).toBe(value === "deployer.address");
+    expect(src.includes("// The owner or admin in it is the deployer")).toBe(value.startsWith("deployer.address"));
   });
 
   it("emits an unknown-opcode test asserting the real invalid-message code", () => {
