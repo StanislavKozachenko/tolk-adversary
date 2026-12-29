@@ -8,11 +8,12 @@ enum Errors {
 
 struct Auth {
     publicKey: bits256
-    subwalletId: uint32
+    subwalletId: uint32 = 698983191
 }
 
+// The deploy leaves both numbers at their defaults, so the requests have to carry them.
 struct Storage {
-    seqno: uint32
+    seqno: uint32 = 1
     lastRequest: uint256
     auth: Cell<Auth>
 }

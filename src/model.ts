@@ -51,6 +51,8 @@ export interface Field {
   shape?: Shape;
   /** The storage struct declares a default for the field. */
   hasDefault?: true;
+  /** That default, when it is a number that is not negative. */
+  defaultNumber?: string;
 }
 
 /**
@@ -72,6 +74,8 @@ export interface NamedShape {
   shape: Shape;
   /** The struct declares a default for the field, so a literal can leave it out. */
   hasDefault?: true;
+  /** That default, when it is a number that is not negative. */
+  defaultNumber?: string;
 }
 
 /** What a value of a type is made of, with aliases followed. */
@@ -100,6 +104,8 @@ export interface HeaderField {
   name: string;
   bits: number;
   role: HeaderRole;
+  /** What the contract expects in it, when its storage starts with something else than zero there. */
+  value?: string;
 }
 
 /** A field a body has besides the message itself, as something that can be written. */
@@ -225,10 +231,12 @@ export interface Contract {
 export function resolveContract(abi: Abi): Contract {
   const r = new Resolver(abi);
   const messages: Message[] = [];
+  // First, since what a replay header has to say depends on it.
+  const storage = r.storageSchema(abi.storageTyIdx);
+  r.expectHeaderOf(storage);
   for (const m of abi.incomingMessages) r.expand("internal", m.body_ty_idx, messages);
   for (const m of abi.incomingExternal) r.expand("external", m.body_ty_idx, messages);
 
-  const storage = r.storageSchema(abi.storageTyIdx);
   const wrapped = (channel: Channel, bodies: Abi["incomingMessages"]): boolean =>
     bodies.some((m) => r.isSignatureWrapped(m.body_ty_idx)) || messages.some((m) => m.channel === channel && hasSignature(m.envelope));
   return {
@@ -349,6 +357,8 @@ class Resolver {
   private readonly nameByType = new Map<number, string>();
   /** Nodes left for what is being resolved: the storage, the fields of a message or those around it. */
   private shapeBudget = MAX_SHAPE_NODES;
+  /** What the storage has for the fields of a replay header (see {@link expectHeaderOf}). */
+  private storedHeader: { name: string; role: HeaderRole; value: string }[] = [];
 
   constructor(private readonly abi: Abi) {
     for (const d of abi.declarations) {
@@ -445,16 +455,48 @@ class Resolver {
     return out;
   }
 
-  /** The names of the fields that the struct at `ty` declares a default for. */
-  private defaults(ty: number): Set<string> {
+  /** For each field that the struct at `ty` declares a default for, what a {@link NamedShape} says about it. */
+  private defaults(ty: number): Map<string, { hasDefault: true; defaultNumber?: string }> {
     const fields = getArray(this.declByName.get(this.structName(ty) ?? ""), "fields") ?? [];
-    return new Set(
+    return new Map(
       fields.flatMap((f) => {
         const field = getObject(f);
         const name = getStr(field, "name");
-        return name !== undefined && getObject(field?.["default_value"]) !== undefined ? [name] : [];
+        let value = getObject(field?.["default_value"]);
+        if (name === undefined || value === undefined) return [];
+        if (getStr(value, "kind") === "castTo") value = getObject(value["inner"]);
+        const number = getStr(value, "kind") === "int" ? getStr(value, "v") : undefined;
+        return [[name, { hasDefault: true, ...(number !== undefined && /^\d+$/.test(number) ? { defaultNumber: number } : {}) }]];
       }),
     );
+  }
+
+  /**
+   * The deploy leaves a storage field with a default at it, so a request has to
+   * have that number in its replay header to be accepted. Remembers what is in such
+   * fields of the storage and of the structs (or cells of structs) in it.
+   */
+  expectHeaderOf(storage: StorageSchema): void {
+    const collect = (fields: Pick<Field, "name" | "shape" | "hasDefault" | "defaultNumber">[]): void => {
+      for (const { name, shape, hasDefault, defaultNumber } of fields) {
+        const role = headerRole(name);
+        const struct = shape?.kind === "cell" ? shape.inner : shape;
+        // A struct with a default of its own is not filled in field by field.
+        if (struct?.kind === "struct") {
+          if (!hasDefault) collect(struct.fields);
+        } else if (role === "seqno" || role === "subwalletId") {
+          this.storedHeader.push({ name, role, value: defaultNumber ?? "0" });
+        }
+      }
+    };
+    collect(storage.fields);
+  }
+
+  /** `value` of a replay header field: what the storage field with its name has, or the only one with its role. */
+  private expected(name: string, role: HeaderRole, bits: number): { value?: string } {
+    const sameRole = this.storedHeader.filter((d) => d.role === role);
+    const { value } = sameRole.find((d) => d.name === name) ?? (sameRole.length === 1 ? sameRole[0] : undefined) ?? { value: "0" };
+    return BigInt(value) === 0n || BigInt(value) >> BigInt(bits) !== 0n ? {} : { value };
   }
 
   private fields(ty: number, mono: number[] | undefined): Field[] {
@@ -468,7 +510,7 @@ class Resolver {
     const ty = this.resolveAlias(tyIdx);
     const defaults = this.defaults(ty);
     const fields = this.rawFields(ty, this.monomorph(ty)).map(
-      ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0), ...(defaults.has(name) ? { hasDefault: true } : {}) }),
+      ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0), ...defaults.get(name) }),
     );
     return { structName: this.structName(ty) ?? null, fields };
   }
@@ -483,7 +525,7 @@ class Resolver {
     if (kind === "StructRef" && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
       const defaults = this.defaults(ty);
       const fields = this.rawFields(ty, this.monomorph(ty)).map(
-        ([name, fty]): NamedShape => ({ name, shape: this.shape(fty, depth + 1), ...(defaults.has(name) ? { hasDefault: true } : {}) }),
+        ([name, fty]): NamedShape => ({ name, shape: this.shape(fty, depth + 1), ...defaults.get(name) }),
       );
       const typeArgs = this.typeArgs(ty, 0);
       const zeroBits = typeArgs === null ? this.zeroBits(ty, 0) : null;
@@ -785,7 +827,8 @@ class Resolver {
         const bits = EMPTY_BITS[kind] ?? this.zeroBits(ty, 0);
         if (bits === null) return null;
         // A role only means something for a number, and `now()` takes 32 bits.
-        out.push({ kind: "bits", name, bits, role: kind === "uintN" && bits >= 32 ? headerRole(name) : "other" });
+        const role = kind === "uintN" && bits >= 32 ? headerRole(name) : "other";
+        out.push({ kind: "bits", name, bits, role, ...this.expected(name, role, bits) });
       }
     }
     return out;
@@ -936,7 +979,8 @@ class Resolver {
     for (const [name, fty] of inner) {
       const bits = uintWidth(this.typeStr(fty));
       if (bits === null) return null; // not a uint — cannot serialize generically
-      out.push({ name, bits, role: headerRole(name) });
+      const role = headerRole(name);
+      out.push({ name, bits, role, ...this.expected(name, role, bits) });
     }
     return out;
   }

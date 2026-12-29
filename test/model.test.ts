@@ -338,6 +338,53 @@ describe("resolver", () => {
     expect(src).toContain("Mini.fromStorage(Storage { id: 0, owner: deployer.address, publicKey: kp.publicKey, limits: Limits { min: 0 }.toCell() });");
   });
 
+  it("puts what the storage has by default into the replay header", () => {
+    const abi = miniAbi();
+    abi.unique_types.push(
+      { kind: "bitsN", n: 512 }, // 3
+      { kind: "uintN", n: 256 }, // 4
+      { kind: "StructRef", struct_name: "Signed" }, // 5
+      { kind: "StructRef", struct_name: "Settings" }, // 6
+      { kind: "cellOf", inner_ty_idx: 6 }, // 7
+      { kind: "StructRef", struct_name: "Stop" }, // 8
+    );
+    const int = (v: string) => ({ default_value: { kind: "int", v } });
+    abi.declarations.push(
+      {
+        kind: "struct",
+        name: "Signed",
+        ty_idx: 5,
+        fields: [
+          { name: "signature", ty_idx: 3 },
+          { name: "subwalletId", ty_idx: 0 },
+          { name: "seqno", ty_idx: 0 },
+          { name: "stop", ty_idx: 8 },
+        ],
+      },
+      { kind: "struct", name: "Settings", ty_idx: 6, fields: [{ name: "walletSubwallet", ty_idx: 0, ...int("698983191") }] },
+      { kind: "struct", name: "Stop", ty_idx: 8, prefix: { prefix_num: 7, prefix_len: 32 }, fields: [] },
+    );
+    abi.incoming_messages = [{ body_ty_idx: 5 }];
+    const seqnoDefault: { default_value: unknown } = { default_value: { kind: "castTo", inner: { kind: "int", v: "1" }, cast_to_ty_idx: 0 } };
+    const seqno = { name: "seqno", ty_idx: 0, ...seqnoDefault };
+    fieldsOf(abi, 0).push({ name: "publicKey", ty_idx: 4 }, { name: "settings", ty_idx: 7 }, { name: "lastSeqno", ty_idx: 0, ...int("5") }, seqno);
+    const generate = (): string =>
+      generateAdversarialTests(resolveAbiObject(abi), { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
+
+    const src = generate();
+    const request = (subwalletId: string, seqno: string): string =>
+      `beginCell().storeUint(${subwalletId}, 32).storeUint(${seqno}, 32).storeUint(0x7, 32).endCell()`;
+    // Unknown opcode aside, one of each: a wrong signature, a wrong seqno and a wrong subwallet id.
+    expect(src.split(request("698983191", "1")).length - 1).toBe(1);
+    expect(src).toContain(request("698983191", "2"));
+    expect(src).toContain(request("1", "1"));
+
+    // Without a default the deploy writes a zero, whatever the default next to it.
+    abi.declarations[0] = { ...abi.declarations[0], fields: fieldsOf(abi, 0).map((f) => (f === seqno ? { name: "seqno", ty_idx: 0 } : f)) };
+    expect(generate()).toContain(request("698983191", "1"));
+    expect(generate()).toContain(request("698983191", "0"));
+  });
+
   it("builds the storage however many messages there are", () => {
     const abi = miniAbi();
     abi.unique_types.push({ kind: "StructRef", struct_name: "Wide" }); // 3

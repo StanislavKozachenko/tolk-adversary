@@ -714,6 +714,11 @@ function hex(n: number): string {
   return n < 0 ? `-0x${(-n).toString(16)}` : `0x${n.toString(16)}`;
 }
 
+/** A value that is not the one the contract expects: `value`, unless that is it. */
+function wrongValue(value: string, expected: string | undefined): string {
+  return value === expected ? "2" : value;
+}
+
 /** What is sent in each header-validation test, and the names of the error it asks for. */
 const HEADER_CASES: { role: HeaderRole; title: string; value: string; error: RegExp }[] = [
   { role: "seqno", title: "rejects a wrong seqno (replay protection)", value: "1", error: /seqno/i },
@@ -768,7 +773,7 @@ function envelopeRoles(e: Envelope): HeaderRole[] {
 /** The envelope with this value in the fields that have this role. */
 function withHeaderValue(e: Envelope, role: HeaderRole, value: string): Envelope {
   const set = (fields: LeadField[]): LeadField[] =>
-    fields.map((f) => (f.kind === "bits" && f.role === role ? { ...f, value } : f.kind === "ref" ? { ...f, fields: set(f.fields) } : f));
+    fields.map((f) => (f.kind === "bits" && f.role === role ? { ...f, value: wrongValue(value, f.value) } : f.kind === "ref" ? { ...f, fields: set(f.fields) } : f));
   return {
     ...e,
     lead: e.lead && set(e.lead),
@@ -803,7 +808,7 @@ function headerRequestExpr(
 ): string {
   const lines = [`beginCell()${leadCalls(m.envelope).signed}`, `        .${storeOpcode(m)}`];
   for (const h of header) {
-    const value = h.role === targetRole ? failValue : defaultHeaderValue(h.role);
+    const value = h.role === targetRole ? wrongValue(failValue, h.value) : (h.value ?? defaultHeaderValue(h.role));
     lines.push(`        .storeUint(${value}, ${h.bits}) // ${h.name}`);
   }
   lines.push("        .endCell()");
