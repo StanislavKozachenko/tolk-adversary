@@ -46,6 +46,8 @@ export interface Abi {
    * storage otherwise. This is the type the Acton wrapper's `fromStorage` takes.
    */
   storageTyIdx: number | undefined;
+  /** `ty_idx` of the runtime storage, when the contract is deployed with another one. */
+  setUpStorageTyIdx?: number;
 }
 
 /** A problem with the ABI file itself (as opposed to a bug), reported to the user as-is. */
@@ -75,6 +77,9 @@ export function loadAbi(path: string): Abi {
   }
   checkNames(o, path);
 
+  const storage = getObject(o["storage"]);
+  const runtime = getNum(storage, "storage_ty_idx");
+  const atDeployment = getNum(storage, "storage_at_deployment_ty_idx");
   return {
     contractName: asString(o["contract_name"]) || UNNAMED,
     schemaVersion: schemaVersion(o["abi_schema_version"]),
@@ -86,9 +91,8 @@ export function loadAbi(path: string): Abi {
     incomingExternal: asBodyRefs(o["incoming_external"]),
     getMethods: asGetMethods(o["get_methods"]),
     thrownErrors: asThrownErrors(o["thrown_errors"]),
-    storageTyIdx:
-      getNum(getObject(o["storage"]), "storage_at_deployment_ty_idx") ??
-      getNum(getObject(o["storage"]), "storage_ty_idx"),
+    storageTyIdx: atDeployment ?? runtime,
+    ...(atDeployment !== undefined && runtime !== undefined && atDeployment !== runtime ? { setUpStorageTyIdx: runtime } : {}),
   };
 }
 

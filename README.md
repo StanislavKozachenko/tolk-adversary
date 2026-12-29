@@ -34,6 +34,11 @@ storage (OrderStorageHeader):
   - multisigAddress: address
   - orderSeqno: uint256
   - remaining: remaining
+
+storage once set up (OrderStorageInitialized):
+  - multisigAddress: address
+  - orderSeqno: uint256
+  - remaining: OrderStorageRemaining
 ...
 
 $ npx tolk-adversary generate build/abi/Order.json --project . --out tests/Order.adversarial.test.tolk
@@ -43,7 +48,10 @@ wrote tests/Order.adversarial.test.tolk
 ```tolk
 fun deployTarget(): (Order, address) {
     val deployer = testing.treasury("deployer");
-    val target = Order.fromStorage(OrderStorageHeader { multisigAddress: address.fromWorkchainAndHash(0, 0), orderSeqno: 0, remaining: createEmptySlice() });
+    // The storage of the contract once it is set up. To test it before that, deploy `created` instead.
+    val created = Order.fromStorage(OrderStorageHeader { multisigAddress: address.fromWorkchainAndHash(0, 0), orderSeqno: 0, remaining: createEmptySlice() });
+    val stateInit = ContractState { code: created.stateInit!.code, data: OrderStorageInitialized { multisigAddress: address.fromWorkchainAndHash(0, 0), orderSeqno: 0, remaining: { threshold: 0, sentForExecution: false, signers: [], approvalsMask: 0, approvalsNum: 0, expirationDate: 0, order: [] } }.toCell() };
+    val target = Order { address: AutoDeployAddress { stateInit }.calculateAddress(), stateInit };
     target.deploy(deployer.address, { value: 1000000000 });
     return (target, deployer.address);
 }
@@ -63,8 +71,6 @@ get fun `test adversarial: rejects a truncated InitOrderRequest body`() {
     // Exit code 9 is the cell underflow of reading a missing field. Any other code: the contract
     // rejected the message before reading its fields (a sender or state check, for example). Make
     // deployTarget() and the sender pass that check, or assert the code the contract answers with.
-    // The placeholder storage has nothing in remaining: if the contract reads that before the
-    // message, code 9 comes from there. Put a valid value into deployTarget().
     expect(res).toHaveTx({ from, to: target.address, success: false, exitCode: 9 });
 }
 ```
@@ -147,6 +153,10 @@ behind them. An address named `owner` or
 send from, so that messages only the owner may send get as far as their fields.
 Other fields with a default value in their struct are left at that value, and
 when that is a seqno or a subwallet id, the signed requests carry it.
+A contract that declares a `storageAtDeployment` next to its `storage` (an NFT item, which
+its collection sets up first) is deployed as it is after that, with the `storage`:
+before it, such a contract refuses or ignores all messages alike. When only the storage at
+deployment can be synthesized, that one is used.
 Types the deploy has to name (an enum, the struct
 inside a `Cell<…>` or a union and, when that struct is generic, its type arguments) are
 imported from the project file that declares them; a type argument that is an
@@ -215,7 +225,7 @@ when each of them has more fields after it.
 
 CI generates the tests for every contract of
 [ton-blockchain/acton-contracts](https://github.com/ton-blockchain/acton-contracts)
-and runs them under `acton test`. All 16 files compile. As generated, 41 of the
+and runs them under `acton test`. All 16 files compile. As generated, 45 of the
 73 tests pass:
 
 | Contract | Passing | Why the rest fail |
@@ -226,15 +236,16 @@ and runs them under `acton test`. All 16 files compile. As generated, 41 of the
 | JettonWallet, NotcoinWallet | 4/4, 4/4 | |
 | NftCollection | 5/5 | |
 | Multisig | 2/4 | accepts an unknown opcode as a plain transfer; a truncated `ExecuteInternalRequest` stops at the sender check (exit 101) |
-| Order | 1/3 | both truncated bodies stop at the sender checks (exit 104 and 106) |
-| DnsItem, NftItem | 0/7, 0/3 | every message, the unknown opcode included, stops at the sender check that runs first (exit 405) |
+| NftItem | 3/3 | |
+| Order | 2/3 | a truncated `InitOrderRequest` stops at the sender check (exit 104) |
+| DnsItem | 0/7 | every message, the unknown opcode included, stops at the sender check that runs first (exit 405): it is tested as it is before its collection sets it up, since the storage after that has a cell with its own serializer |
 | DnsCollection | 1/2 | `FillUp` succeeds without its `queryId`, which the handler never reads |
 | HighloadWalletV3, WalletV5, RootDns | 0/2, 0/4, 0/1 | ignore every message they cannot authenticate or do not know, by design |
 | Config | 0/5 | the deploy itself aborts with exit code 7: `ConfigDict`, a `map<int32, cell>` with its own serializer, stores the dictionary root as a reference, and the placeholder `[]` (an empty map) has none |
 
 Most of the failures are truncated-body tests. Such a test asserts exit code 9,
 the cell underflow of reading a field that is not there, and of the 56 generated
-for this corpus 33 pass. Another 13 are rejected, but earlier and for another
+for this corpus 36 pass. Another 10 are rejected, but earlier and for another
 reason: the contract checks who sent the message before it reads the fields, and
 takes it from someone other than the owner or admin (a collection, a signer, the
 next admin). The remaining 10 fail either way: the message is accepted, or the

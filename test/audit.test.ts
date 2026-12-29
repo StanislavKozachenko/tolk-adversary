@@ -172,6 +172,9 @@ describe("what else exit code 9 can mean in a truncated-body test", () => {
 
   it("is said when the placeholder storage leaves out the rest of a cell (Order)", () => {
     expect(generateAdversarialTests(loadFixture("JettonMinter"), opts)).not.toContain("The placeholder storage has nothing");
-    expect(generateAdversarialTests(loadFixture("Order"), opts)).toContain("    // The placeholder storage has nothing in remaining: ");
+    // Its storage at deployment, which is used when the one after that is not known.
+    const { setUp, ...order } = loadFixture("Order");
+    expect(setUp?.storage.fields.map((f) => f.ty)).not.toContain("remaining");
+    expect(generateAdversarialTests(order, opts)).toContain("    // The placeholder storage has nothing in remaining: ");
   });
 });

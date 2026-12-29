@@ -194,12 +194,16 @@ export interface Message {
   body?: LeadField[];
 }
 
-/** The storage the contract is deployed with (see {@link Abi.storageTyIdx}). */
+/** The storage a contract is deployed with (see {@link Abi.storageTyIdx}), or for {@link Contract.setUp} works with. */
 export interface StorageSchema {
   structName: string | null;
   fields: Field[];
   /** Set when the contract declares no storage at all (its wrapper's `fromStorage` takes none). */
   absent?: true;
+  /** For the storage of a contract that is set up: the one it is deployed with, which the wrapper takes. */
+  initial?: StorageSchema;
+  /** Set when the struct is one of a union that is the storage: that union. */
+  unionType?: TypeRef;
 }
 
 export interface SignatureInfo {
@@ -226,13 +230,27 @@ export interface Contract {
   errors: [string, number][];
   storage: StorageSchema;
   signature: SignatureInfo;
+  /**
+   * There when the contract is deployed with another storage than it works with
+   * (an NFT item, which its collection has to set up first): the same contract
+   * with the storage it has after that.
+   */
+  setUp?: Contract;
 }
 
 export function resolveContract(abi: Abi): Contract {
   const r = new Resolver(abi);
+  const initial = r.storageSchema(abi.storageTyIdx);
+  const setUp = r.setUpStorage(abi.setUpStorageTyIdx, initial);
+  return {
+    ...resolveWith(r, abi, initial),
+    ...(setUp ? { setUp: resolveWith(new Resolver(abi), abi, { ...setUp, initial }) } : {}),
+  };
+}
+
+function resolveWith(r: Resolver, abi: Abi, storage: StorageSchema): Contract {
   const messages: Message[] = [];
   // First, since what a replay header has to say depends on it.
-  const storage = r.storageSchema(abi.storageTyIdx);
   r.expectHeaderOf(storage);
   for (const m of abi.incomingMessages) r.expand("internal", m.body_ty_idx, messages);
   for (const m of abi.incomingExternal) r.expand("external", m.body_ty_idx, messages);
@@ -339,6 +357,11 @@ export function formatSummary(c: Contract): string {
   else {
     lines.push(`storage (${c.storage.structName ?? "not a struct"}):`);
     for (const f of c.storage.fields) lines.push(`  - ${f.name}: ${f.ty}`);
+  }
+  if (c.setUp) {
+    lines.push("");
+    lines.push(`storage once set up (${c.setUp.storage.structName}):`);
+    for (const f of c.setUp.storage.fields) lines.push(`  - ${f.name}: ${f.ty}`);
   }
   lines.push("");
   lines.push(`get-methods (${c.getters.length}): ${c.getters.join(", ")}`);
@@ -513,6 +536,23 @@ class Resolver {
       ([name, fty]): Field => ({ name, ty: this.typeStr(fty), shape: this.shape(fty, 0), ...defaults.get(name) }),
     );
     return { structName: this.structName(ty) ?? null, fields };
+  }
+
+  /**
+   * The storage of the contract once it is set up, if it is a struct whose name
+   * is all there is to write, or a union of the `initial` one and such a struct.
+   */
+  setUpStorage(tyIdx: number | undefined, initial: StorageSchema): StorageSchema | undefined {
+    if (tyIdx === undefined || this.hasOwnSerializer(tyIdx)) return undefined;
+    this.shapeBudget = MAX_SHAPE_NODES;
+    const ty = this.resolveAlias(tyIdx);
+    const union = this.kind(ty) === "union" ? this.typeRef(ty, 0) : null;
+    const others = union === null ? [ty] : this.variants(ty).filter((v) => this.structName(this.resolveAlias(v)) !== initial.structName);
+    const own = others[0];
+    if (own === undefined || others.length > 1 || this.hasOwnSerializer(own) || this.typeArgs(this.resolveAlias(own), 0) !== undefined) return undefined;
+    const schema = this.storageSchema(own);
+    if (schema.structName === null || schema.structName === initial.structName) return undefined;
+    return { ...schema, ...(union === null ? {} : { unionType: union }) };
   }
 
   /** The structure of a type: nested structs are expanded, aliases followed. */

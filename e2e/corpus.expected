@@ -8,9 +8,9 @@ JettonMinter ok 7/9
 JettonWallet ok 4/4
 Multisig ok 2/4
 NftCollection ok 5/5
-NftItem ok 0/3
+NftItem ok 3/3
 NotcoinMinter ok 7/9
 NotcoinWallet ok 4/4
-Order ok 1/3
+Order ok 2/3
 RootDns ok 0/1
 WalletV5 ok 0/4
