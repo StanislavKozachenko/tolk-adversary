@@ -180,12 +180,15 @@ jobs:
 
       # The key is a bits256 in a cell of its own, and the wrapper has a field
       # ahead of the signature (not signed) and one after it (signed), the latter
-      # two in a nested struct.
+      # two in a nested struct. The storage has a seqno of 1 and a subwallet id by
+      # default, which the requests repeat, but for the one that is wrong.
       - name: Check the signed requests
         working-directory: e2e/signed
         run: |
-          grep -F 'auth: Auth { publicKey: placeholderBits(beginCell().storeUint(kp.publicKey, 256).endCell().beginParse()), subwalletId: 0 }.toCell() }' tests/adversarial.test.tolk
+          grep -F 'auth: Auth { publicKey: placeholderBits(beginCell().storeUint(kp.publicKey, 256).endCell().beginParse()) }.toCell() }' tests/adversarial.test.tolk
           grep -F 'val request = beginCell().storeUint(0, 64).storeUint(0x5e7a0001, 32).endCell();' tests/adversarial.test.tolk
+          test "$(grep -cF 'storeUint(698983191, 32)' tests/adversarial.test.tolk)" = 3
+          test "$(grep -cF 'storeUint(2, 32) // seqno' tests/adversarial.test.tolk)" = 1
           test "$(grep -cF 'val body = beginCell().storeUint(0, 8).storeSlice(signature).storeSlice(request.beginParse()).endCell();' tests/adversarial.test.tolk)" = 7
 
       # The request is in a cell of its own, with a field on both sides, all of

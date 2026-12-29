@@ -145,7 +145,8 @@ other), and aliases (generic ones included) with a placeholder of the type
 behind them. An address named `owner` or
 `admin` (`ownerAddress`, `admin_address`) is that of the deployer, which the tests
 send from, so that messages only the owner may send get as far as their fields.
-Other fields with a default value in their struct are left at that value.
+Other fields with a default value in their struct are left at that value, and
+when that is a seqno or a subwallet id, the signed requests carry it.
 Types the deploy has to name (an enum, the struct
 inside a `Cell<…>` or a union and, when that struct is generic, its type arguments) are
 imported from the project file that declares them; a type argument that is an
