@@ -66,6 +66,8 @@ export interface TypeRef {
   args: TypeRef[];
   /** Set for `T?`. */
   nullable?: true;
+  /** Set for an alias with its own serializer, which is written by its own name. */
+  alias?: true;
   form?: "tensor" | "tuple" | "union";
 }
 
@@ -87,7 +89,7 @@ export type Shape =
    * is how many zero bits a value of it can be read from, if it can be.
    */
   | { kind: "struct"; name: string; fields: NamedShape[]; typeArgs?: TypeRef[] | null; zeroBits?: number }
-  /** A `Cell<T>`, as the shape of `T`, and `T` itself when it is not a struct or an enum and can be written in source. */
+  /** A `Cell<T>`, as the shape of `T`, and `T` itself when it can be written in source and is no struct or enum that goes by its name. */
   | { kind: "cell"; inner: Shape; type?: TypeRef }
   /** A tensor `(A, B)` or a tuple `[A, B]`. */
   | { kind: "tensor" | "tuple"; items: Shape[] }
@@ -330,6 +332,12 @@ function show(v: unknown): string {
   return typeof v === "number" ? String(v) : (JSON.stringify(v) ?? String(v));
 }
 
+/** Does this alias declare a serializer of its own? */
+function isCustom(decl: JsonObject | undefined): boolean {
+  const custom = decl?.["custom_pack_unpack"];
+  return custom !== undefined && custom !== null && custom !== false;
+}
+
 function headerRole(name: string): HeaderRole {
   if (/seqno/i.test(name)) return "seqno";
   if (/subwallet/i.test(name)) return "subwalletId";
@@ -439,8 +447,7 @@ class Resolver {
       const target = this.aliasTarget(ty);
       if (target === undefined) return false;
       const name = getStr(this.ut(ty), "alias_name");
-      const custom = name === undefined ? undefined : this.declByName.get(name)?.["custom_pack_unpack"];
-      if (custom !== undefined && custom !== null && custom !== false) return true;
+      if (name !== undefined && isCustom(this.declByName.get(name))) return true;
       ty = target;
     }
     return false;
@@ -579,11 +586,13 @@ class Resolver {
     }
     if (kind === "cellOf" && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
       const inner = getNum(this.ut(ty), "inner_ty_idx") ?? -1;
+      const own = this.hasOwnSerializer(inner);
+      const written = own ? this.typeRef(inner, 0) : null;
       // Built from the target, the cell would not have the alias's layout: leave it unbuilt.
-      if (this.hasOwnSerializer(inner)) return { kind: "cell", inner: { kind: "other", ty: `${this.typeStr(inner)} (own serializer)` } };
+      if (own && written === null) return { kind: "cell", inner: { kind: "other", ty: `${this.typeStr(inner)} (own serializer)` } };
       const shape = this.shape(inner, depth + 1);
       // A struct or an enum has its name in its shape.
-      const type = shape.kind === "struct" || shape.kind === "enum" ? null : this.typeRef(inner, 0);
+      const type = own || shape.kind === "struct" || shape.kind === "enum" ? written : this.typeRef(inner, 0);
       return { kind: "cell", inner: shape, ...(type === null ? {} : { type }) };
     }
     if ((kind === "tensor" || kind === "shapedTuple") && depth < MAX_SHAPE_DEPTH && this.shapeBudget > 0) {
@@ -686,8 +695,8 @@ class Resolver {
    * those are `bitsN` (the ABI's entry for `bytesN` too, so the name is not
    * known) and callables. An alias is written as the type it stands for,
    * which the compiler takes for it and lays out the same way, unless it has
-   * its own serializer: then the two are laid out differently, and it is not
-   * written at all.
+   * its own serializer: then the two are laid out differently, and it is
+   * written by its name, or not at all when it can't be packed or is generic.
    */
   private typeRef(ty: number, depth: number): TypeRef | null {
     if (depth > 6 || --this.shapeBudget <= 0) return null;
@@ -708,6 +717,8 @@ class Resolver {
         return builtin(kind);
       case "addressAny":
         return builtin("any_address");
+      case "remaining":
+        return builtin("RemainingBitsAndRefs");
       case "nullLiteral":
         return builtin("null");
       case "intN":
@@ -747,8 +758,15 @@ class Resolver {
       case "AliasRef": {
         const target = this.resolveAlias(ty);
         // Not followed to the end (unknown target, a cycle) counts as not known.
-        if (this.hasOwnSerializer(ty) || this.kind(target) === "AliasRef") return null;
-        return this.typeRef(target, depth + 1);
+        if (this.kind(target) === "AliasRef") return null;
+        if (!this.hasOwnSerializer(ty)) return this.typeRef(target, depth + 1);
+        // An alias of the one with the serializer is laid out by it too.
+        const name = getStr(e, "alias_name");
+        const decl = name === undefined ? undefined : this.declByName.get(name);
+        if (!isCustom(decl)) return this.typeRef(this.aliasTarget(ty) ?? -1, depth + 1);
+        const packs = getObject(decl?.["custom_pack_unpack"])?.["pack_to_builder"] === true;
+        const generic = (getArray(decl, "type_params") ?? []).length > 0 || getArray(e, "type_args_ty_idx") !== undefined;
+        return name === undefined || !packs || generic ? null : { name, declared: true, args: [], alias: true };
       }
       default:
         return null;

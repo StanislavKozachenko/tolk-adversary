@@ -383,8 +383,9 @@ function unionPlaceholder(variants: { shape: Shape; type: TypeRef }[], used: Use
     const own = nothingUsed();
     const value = shapePlaceholder(shape, own, null);
     // A helper takes its type from where the value goes, which is the whole union here.
-    if (value === null || (shape.kind !== "struct" && own.helpers.size > 0)) continue;
-    const typed = shape.kind === "enum" ? value : shape.kind === "struct" ? `${typeSource(type, own)} ${value}` : `${value} as ${typeSource(type, own)}`;
+    if (value === null || (shape.kind !== "struct" && !type.alias && own.helpers.size > 0)) continue;
+    const named = !type.alias && (shape.kind === "enum" || shape.kind === "struct");
+    const typed = named && shape.kind === "enum" ? value : named ? `${typeSource(type, own)} ${value}` : `${value} as ${typeSource(type, own)}`;
     own.helpers.forEach((h) => used.helpers.add(h));
     own.types.forEach((t) => used.types.add(t));
     return typed;
@@ -396,18 +397,19 @@ function unionPlaceholder(variants: { shape: Shape; type: TypeRef }[], used: Use
  * A `Cell<T>` value: the placeholder of `T`, `.toCell()`. Unlike a field, the
  * receiver of a method call gives the compiler no type to infer, so `T` is
  * written out: a struct by name, with its type arguments when it is generic, a
- * scalar, a map, an array, a tuple or a union as a cast (an enum's member has its
+ * scalar, a map, an array, a tuple, a union or an alias with its own
+ * serializer as a cast (an enum's member has its
  * type already). Bits, whose type can't be named (see {@link HELPERS}), go
  * through a helper that returns the cell. `type` is `T`, if it can be written.
  */
 function cellPlaceholder(inner: Shape, type: TypeRef | null, used: Used, keyPath: string[] | null): string | null {
-  if (inner.kind === "other" && BITS.test(inner.ty)) {
+  if (inner.kind === "other" && BITS.test(inner.ty) && !type?.alias) {
     const zeros = zeroBits(Number(BITS.exec(inner.ty)?.[1]));
     if (zeros === null) return null;
     used.helpers.add("placeholderBitsCell");
     return `placeholderBitsCell(${zeros})`;
   }
-  if (inner.kind === "struct" && inner.typeArgs === null) {
+  if (inner.kind === "struct" && inner.typeArgs === null && !type?.alias) {
     // `.toCell()` needs the arguments, which can't be written: read the struct from zeros instead.
     const zeros = zeroBits(inner.zeroBits ?? 0);
     if (zeros === null || keyPath) return null;
@@ -416,6 +418,7 @@ function cellPlaceholder(inner: Shape, type: TypeRef | null, used: Used, keyPath
   }
   const value = shapePlaceholder(inner, used, keyPath);
   if (value === null) return null;
+  if (type?.alias) return `(${value} as ${typeSource(type, used)}).toCell()`;
   if (inner.kind === "struct") {
     if (inner.name === "") return null;
     return `${typeSource({ name: inner.name, declared: true, args: inner.typeArgs ?? [] }, used)} ${value}.toCell()`;

@@ -81,7 +81,7 @@ in `fixtures/`.)
 
 It is a **scaffolder, not a bug finder**: it writes the boilerplate and a
 coverage checklist from the ABI. In the cases it can't resolve from the ABI
-alone — a deploy it can't synthesize (a cell with a serializer of its own, for
+alone — a deploy it can't synthesize (a map in a cell with `bytes32` values, for
 example) or a body it can't build around the request — it leaves a `// TODO`.
 
 ## Why
@@ -225,7 +225,7 @@ when each of them has more fields after it.
 
 CI generates the tests for every contract of
 [ton-blockchain/acton-contracts](https://github.com/ton-blockchain/acton-contracts)
-and runs them under `acton test`. All 16 files compile. As generated, 45 of the
+and runs them under `acton test`. All 16 files compile. As generated, 50 of the
 73 tests pass:
 
 | Contract | Passing | Why the rest fail |
@@ -238,17 +238,17 @@ and runs them under `acton test`. All 16 files compile. As generated, 45 of the
 | Multisig | 2/4 | accepts an unknown opcode as a plain transfer; a truncated `ExecuteInternalRequest` stops at the sender check (exit 101) |
 | NftItem | 3/3 | |
 | Order | 2/3 | a truncated `InitOrderRequest` stops at the sender check (exit 104) |
-| DnsItem | 0/7 | every message, the unknown opcode included, stops at the sender check that runs first (exit 405): it is tested as it is before its collection sets it up, since the storage after that has a cell with its own serializer |
+| DnsItem | 5/7 | a truncated `ProcessGovernanceDecision` and `DnsRecordRelease` stop at checks that run before their fields are read (exit 415: no such entry in the blockchain config; exit 414: the balance can't be released yet) |
 | DnsCollection | 1/2 | `FillUp` succeeds without its `queryId`, which the handler never reads |
 | HighloadWalletV3, WalletV5, RootDns | 0/2, 0/4, 0/1 | ignore every message they cannot authenticate or do not know, by design |
 | Config | 0/5 | the deploy itself aborts with exit code 7: `ConfigDict`, a `map<int32, cell>` with its own serializer, stores the dictionary root as a reference, and the placeholder `[]` (an empty map) has none |
 
 Most of the failures are truncated-body tests. Such a test asserts exit code 9,
 the cell underflow of reading a field that is not there, and of the 56 generated
-for this corpus 36 pass. Another 10 are rejected, but earlier and for another
-reason: the contract checks who sent the message before it reads the fields, and
-takes it from someone other than the owner or admin (a collection, a signer, the
-next admin). The remaining 10 fail either way: the message is accepted, or the
+for this corpus 40 pass. Another 6 are rejected, but earlier and for another
+reason: the contract checks something before it reads the fields, mostly who sent
+the message, and takes it from someone other than the owner or admin (a signer,
+the next admin). The remaining 10 fail either way: the message is accepted, or the
 deploy does not go through.
 
 So a generated test that fails is something to read, not necessarily something
@@ -281,10 +281,9 @@ those were verified on the Telegram wallet (`WalletTg`) and run in CI on
 - Only the wrong-signature test is sent to the external entry; the others use the
   internal one (`sendAny`). Cross-channel coverage already exercises the channel
   separation.
-- A `Cell<…>` of an alias that has its own `packToBuilder` / `unpackFromSlice`,
-  or of a map, array, tuple or union with one in it, falls back to a `// TODO`
-  deploy: a cell built from the alias's target type would compile, but with
-  another layout than the contract's.
+- A placeholder in a `Cell<…>` of an alias with its own `packToBuilder` goes
+  through that function, which may refuse it (as Config's does): put a value
+  it takes there. An alias with type parameters falls back to a `// TODO` deploy.
 - So does a `Cell<…>` whose type has to be written out and has `bitsN` / `bytesN`
   in it: a map, array, tuple or union of these, or a generic struct with
   one as a type argument, unless all that struct holds is integers, `coins`,

@@ -288,6 +288,19 @@ describe("cli: locating the wrapper", () => {
       expect(imports(src)).toEqual([...acton, "../wrappers/Mini.gen", "../contracts/types", "../contracts/limits"]);
     });
 
+    it("finds an alias with its own serializer", () => {
+      const { dir } = typed("alias", {
+        "contracts/types.tolk": "struct Storage { id: uint32 }\n",
+        "contracts/fancy.tolk": "type FancyId = uint8\ntype Fancy = uint32\n",
+      });
+      const abi = abiFile(dir, "Mini.json", (a) => {
+        a.unique_types.push({ kind: "AliasRef", alias_name: "Fancy" }, { kind: "cellOf", inner_ty_idx: 3 });
+        a.declarations.push({ kind: "alias", name: "Fancy", ty_idx: 3, target_ty_idx: 0, custom_pack_unpack: { pack_to_builder: true, unpack_from_slice: true } });
+        (a.declarations[0]?.["fields"] as unknown[]).push({ name: "fancy", ty_idx: 4 });
+      });
+      expect(imports(generate([abi, "--project", dir])).slice(-1)).toEqual(["../contracts/fancy"]);
+    });
+
     it("does not mistake a longer name or a mention for the declaration", () => {
       const { dir, abi } = typed("lookalikes", {
         "contracts/types.tolk": "struct Storage { id: uint32 }\n",
