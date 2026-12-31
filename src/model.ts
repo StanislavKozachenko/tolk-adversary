@@ -332,7 +332,7 @@ function show(v: unknown): string {
   return typeof v === "number" ? String(v) : (JSON.stringify(v) ?? String(v));
 }
 
-/** Does this alias declare a serializer of its own? */
+/** Does this alias or struct declare a serializer of its own? */
 function isCustom(decl: JsonObject | undefined): boolean {
   const custom = decl?.["custom_pack_unpack"];
   return custom !== undefined && custom !== null && custom !== false;
@@ -451,6 +451,14 @@ class Resolver {
       ty = target;
     }
     return false;
+  }
+
+  /**
+   * Is a value of `ty` laid out by a serializer of its own, that of an alias or of
+   * a struct? What its fields take in a cell is not known then.
+   */
+  private hasOwnLayout(ty: number): boolean {
+    return this.hasOwnSerializer(ty) || isCustom(this.declByName.get(this.structName(this.resolveAlias(ty)) ?? ""));
   }
 
   private structName(ty: number): string | undefined {
@@ -632,7 +640,7 @@ class Resolver {
    * own asks for something else, and `address` rejects zeros.
    */
   private zeroBits(tyIdx: number, depth: number): number | null {
-    if (depth > 6 || --this.shapeBudget <= 0 || this.hasOwnSerializer(tyIdx)) return null;
+    if (depth > 6 || --this.shapeBudget <= 0 || this.hasOwnLayout(tyIdx)) return null;
     const ty = this.resolveAlias(tyIdx);
     switch (this.kind(ty)) {
       case "uintN":
@@ -832,7 +840,7 @@ class Resolver {
     return fields.reduce((sum, [, fty]) => {
       if (this.isSignature(fty)) return sum + 1;
       const ty = this.resolveAlias(fty);
-      if (depth >= 6 || this.kind(ty) !== "StructRef" || this.structPrefix(ty) !== undefined || this.hasOwnSerializer(fty)) return sum;
+      if (depth >= 6 || this.kind(ty) !== "StructRef" || this.structPrefix(ty) !== undefined || this.hasOwnLayout(fty)) return sum;
       return sum + this.signatures(this.rawFields(ty, this.monomorph(ty)), depth + 1);
     }, 0);
   }
@@ -848,7 +856,7 @@ class Resolver {
     const out: LeadField[] = [];
     const within = sign && !fields.some(([, fty]) => this.isSignature(fty)) && this.signatures(fields, 0) === 1;
     for (const [name, fty] of fields) {
-      if (this.hasOwnSerializer(fty) || depth > 6 || --this.shapeBudget <= 0) return null;
+      if (this.hasOwnLayout(fty) || depth > 6 || --this.shapeBudget <= 0) return null;
       const ty = this.resolveAlias(fty);
       const kind = this.kind(ty);
       if (!signed && this.isSignature(ty)) {
@@ -909,7 +917,7 @@ class Resolver {
     const isNull = (v: { ty: number }): boolean => this.kind(this.resolveAlias(v.ty)) === "nullLiteral";
     for (const v of [...variants.filter(isNull), ...variants.filter((o) => !isNull(o))]) {
       const own = this.resolveAlias(v.ty);
-      if (v.prefix === undefined || this.hasOwnSerializer(v.ty)) continue;
+      if (v.prefix === undefined || this.hasOwnLayout(v.ty)) continue;
       // The prefix of a struct with an opcode is that opcode.
       const fields = this.kind(own) === "StructRef" ? this.rawFields(own, this.monomorph(own)) : [[name, own] as [string, number]];
       const inner = this.leadFields(fields, false, depth + 1, signed);
@@ -968,7 +976,7 @@ class Resolver {
         if (s.opaque || s.step.cell !== cell) return [];
         const further = [...path, s.step];
         if (cell && wanted(s.ty, true)) return [{ ty: s.ty, path: further }];
-        return this.kind(s.ty) === "StructRef" && this.structPrefix(s.ty) === undefined ? this.search(s.ty, wanted, further, seen) : [];
+        return this.kind(s.ty) === "StructRef" && this.structPrefix(s.ty) === undefined && !this.hasOwnLayout(s.ty) ? this.search(s.ty, wanted, further, seen) : [];
       });
     // What is in a cell next to a message is more likely an argument of it.
     const inline = into(false);
@@ -1027,9 +1035,9 @@ class Resolver {
    */
   private headerFields(ty: number, mono: number[] | undefined): HeaderField[] | null {
     const first = this.rawFields(ty, mono)[0];
-    if (first === undefined) return null;
+    if (first === undefined || this.hasOwnLayout(ty)) return null;
     const headerTy = this.resolveAlias(first[1]);
-    if (this.kind(headerTy) !== "StructRef") return null;
+    if (this.kind(headerTy) !== "StructRef" || this.hasOwnLayout(first[1])) return null;
     const inner = this.rawFields(headerTy, this.monomorph(headerTy));
     if (!inner.some(([name]) => name === "seqno")) return null;
 
@@ -1062,6 +1070,7 @@ class Resolver {
 
   /** `body`, as a fragment to spread into a {@link Message}. When `sign` is set, the signature is looked for in it. */
   private body(ty: number, mono: number[] | undefined, opcodeLen: number, sign = false): { body?: LeadField[] } {
+    if (this.hasOwnLayout(ty)) return {};
     this.shapeBudget = MAX_SHAPE_NODES;
     const fields = this.leadFields(this.rawFields(ty, mono).filter(([, fty]) => !this.readsNothing(fty)), sign, 0);
     if (fields === null || (sign && !fields.some((f) => f.kind === "signature"))) return {};
@@ -1085,6 +1094,7 @@ class Resolver {
     const decl = this.declByName.get(this.structName(ty) ?? "");
     const result =
       decl !== undefined &&
+      !isCustom(decl) &&
       this.prefixOfDecl(decl) === undefined &&
       this.rawFields(ty, this.monomorph(ty)).every(([, fty]) => this.readsNothing(fty));
     this.readsNothingByType.set(ty, result);
@@ -1146,7 +1156,7 @@ class Resolver {
       // Wrapper: expand the messages in it.
       const requests = this.requests(ty);
       for (const request of requests) {
-        const envelope = this.envelope(sname, request.path);
+        const envelope = this.hasOwnLayout(ty) ? { envelope: { name: sname, lead: null } } : this.envelope(sname, request.path);
         const own = this.structPrefix(request.ty);
         const found: Message[] = [];
         if (own !== undefined) found.push({ ...this.structMessage(ch, request.ty, own), ...envelope });
