@@ -266,7 +266,7 @@ describe("resolver", () => {
   });
 
   // `type Fancy = uint32` with `Fancy.packToBuilder` / `Fancy.unpackFromSlice`, as acton 1.2.0 and 1.2.1 write it.
-  it("leaves a cell of an alias with its own serializer unbuilt, directly or through another alias", () => {
+  it("writes a cell of an alias with its own serializer by its name, directly or through another alias", () => {
     const abi = miniAbi();
     abi.unique_types.push(
       { kind: "AliasRef", alias_name: "Fancy" }, // 3
@@ -299,14 +299,58 @@ describe("resolver", () => {
       [uint32, { kind: "cell", inner: uint32, type }, { kind: "cell", inner: uint32, type }],
       false,
     ]);
-    expect(shapes([{ name: "packed", ty_idx: 6 }])).toEqual([
-      [{ kind: "cell", inner: { kind: "other", ty: "Fancy (own serializer)" } }],
-      true,
-    ]);
-    expect(shapes([{ name: "chained", ty_idx: 7 }])).toEqual([
-      [{ kind: "cell", inner: { kind: "other", ty: "F2 (own serializer)" } }],
-      true,
-    ]);
+    const fancy = { kind: "cell", inner: uint32, type: { name: "Fancy", declared: true, args: [], alias: true } };
+    expect(shapes([{ name: "packed", ty_idx: 6 }, { name: "chained", ty_idx: 7 }])).toEqual([[fancy, fancy], false]);
+
+    // One that can't be packed, or that needs type arguments, is not written at all.
+    const unwritten = [[{ kind: "cell", inner: { kind: "other", ty: "Fancy (own serializer)" } }], true];
+    const decl = abi.declarations.find((d) => d["name"] === "Fancy") ?? {};
+    decl["custom_pack_unpack"] = { pack_to_builder: false, unpack_from_slice: true };
+    expect(shapes([{ name: "packed", ty_idx: 6 }])).toEqual(unwritten);
+    decl["custom_pack_unpack"] = { pack_to_builder: true, unpack_from_slice: true };
+    decl["type_params"] = ["T"];
+    expect(shapes([{ name: "packed", ty_idx: 6 }])).toEqual(unwritten);
+  });
+
+  // What these expressions build was checked with acton 1.2.0 and 1.2.1.
+  it("builds cells of aliases with their own serializer and of the rest of a cell", () => {
+    const abi = miniAbi();
+    const add = (type: Record<string, unknown>): number => abi.unique_types.push(type) - 1;
+    const alias = (name: string, target: number): number => {
+      const ty_idx = add({ kind: "AliasRef", alias_name: name });
+      abi.declarations.push({ kind: "alias", name, ty_idx, target_ty_idx: target, custom_pack_unpack: { pack_to_builder: true, unpack_from_slice: true } });
+      return ty_idx;
+    };
+    const mode = add({ kind: "EnumRef", enum_name: "Mode" });
+    abi.declarations.push({ kind: "enum", name: "Mode", ty_idx: mode, members: [{ name: "Idle", value: "0" }] });
+    const pings = alias("Pings", 2);
+    const state = alias("State", mode);
+    const inner = {
+      pings,
+      state,
+      hash: alias("Hash", add({ kind: "bitsN", n: 8 })),
+      maybe: alias("Maybe", add({ kind: "nullable", inner_ty_idx: 0 })),
+      dict: alias("Dict", add({ kind: "mapKV", key_ty_idx: 0, value_ty_idx: 0 })),
+      rest: add({ kind: "remaining" }),
+      either: add({ kind: "union", variants: [{ variant_ty_idx: pings }, { variant_ty_idx: 0 }] }),
+      first: add({ kind: "union", variants: [{ variant_ty_idx: state }, { variant_ty_idx: 0 }] }),
+      list: add({ kind: "arrayOf", inner_ty_idx: pings }),
+    };
+    for (const [name, inner_ty_idx] of Object.entries(inner)) fieldsOf(abi, 0).push({ name, ty_idx: add({ kind: "cellOf", inner_ty_idx }) });
+    const src = generateAdversarialTests(resolveAbiObject(abi), { wrapperModule: "../wrappers/Mini.gen", storageModule: "../contracts/types" });
+    for (const field of [
+      "pings: ({ value: 0 } as Pings).toCell()",
+      "state: (Mode.Idle as State).toCell()",
+      'hash: (placeholderBits("00".hexToSlice()) as Hash).toCell()',
+      "maybe: (null as Maybe).toCell()",
+      "dict: ([] as Dict).toCell()",
+      "rest: (createEmptySlice() as RemainingBitsAndRefs).toCell()",
+      "either: ({ value: 0 } as Pings as Pings | uint32).toCell()",
+      "first: (Mode.Idle as State as State | uint32).toCell()",
+      "list: ([] as array<Pings>).toCell()",
+    ]) {
+      expect(src).toContain(field);
+    }
   });
 
   it("leaves out a field with a default, unless it holds the owner or the signer's key", () => {
@@ -395,7 +439,7 @@ describe("resolver", () => {
     expect(resolveAbiObject(abi).storage.fields[1]?.shape).toMatchObject({ kind: "struct", name: "Wide" });
   });
 
-  it("resolves tuples, unions and cells of these, leaving out a variant that can't be written", () => {
+  it("resolves tuples, unions and cells of these, with an alias that has its own serializer by its name", () => {
     const abi = miniAbi();
     abi.unique_types.push(
       { kind: "bool" }, // 3
@@ -416,23 +460,24 @@ describe("resolver", () => {
     const ref = (name: string, declared = false) => ({ name, declared, args: [] });
     const uint32 = { kind: "other", ty: "uint32" };
     const bool = { kind: "other", ty: "bool" };
+    const fancy = { ...ref("Fancy", true), alias: true };
     const ping = { shape: { kind: "struct", name: "Ping", fields: [{ name: "value", shape: uint32 }] }, type: ref("Ping", true) };
     const pair = { name: "", declared: false, args: [ref("uint32"), ref("bool")], form: "tensor" };
     expect(resolveAbiObject(abi).storage.fields.slice(1).map((f) => f.shape)).toEqual([
       { kind: "tuple", items: [bool, { kind: "tensor", items: [uint32, bool] }] },
-      { kind: "union", variants: [ping, { shape: { kind: "other", ty: "null" }, type: ref("null") }] },
+      { kind: "union", variants: [{ shape: uint32, type: fancy }, ping, { shape: { kind: "other", ty: "null" }, type: ref("null") }] },
       {
         kind: "cell",
         inner: { kind: "union", variants: [ping, { shape: bool, type: ref("bool") }] },
         type: { name: "", declared: false, args: [ref("Ping", true), ref("bool")], form: "union" },
       },
       // The map's values have a layout of their own: a cell of the target's would be another one.
-      { kind: "cell", inner: { kind: "other", ty: "map<uint32, Fancy>" } },
+      { kind: "cell", inner: { kind: "other", ty: "map<uint32, Fancy>" }, type: { name: "map", declared: false, args: [ref("uint32"), fancy] } },
       { kind: "cell", inner: { kind: "other", ty: "array<(uint32, bool)>" }, type: { name: "array", declared: false, args: [pair] } },
     ]);
   });
 
-  it("writes an alias type argument as its target and a nullable one as such, but not past an alias with its own serializer", () => {
+  it("writes an alias type argument as its target and a nullable one as such, but one with its own serializer by its name", () => {
     const abi = miniAbi();
     abi.unique_types.push(
       { kind: "genericT", name_t: "T" }, // 3
@@ -473,19 +518,20 @@ describe("resolver", () => {
       resolveAbiObject(abi).storage.fields.slice(1).map((f) => [f.name, f.shape?.kind === "struct" ? f.shape.typeArgs : "not a struct"]),
     );
     const uint32 = { name: "uint32", declared: false, args: [] };
+    const fancy = { name: "Fancy", declared: true, args: [], alias: true };
     expect(typeArgs).toEqual({
       id: [uint32],
       span: [{ name: "Ping", declared: true, args: [] }],
-      fancy: null,
-      f2: null,
+      fancy: [fancy],
+      f2: [fancy],
       hash: null,
       nullable: [{ ...uint32, nullable: true }],
       nullableSpan: [{ name: "Ping", declared: true, args: [], nullable: true }],
-      nullableFancy: null,
+      nullableFancy: [{ ...fancy, nullable: true }],
       address: [{ name: "address", declared: false, args: [], nullable: true }],
       gone: null,
       maybe: [{ ...uint32, nullable: true }],
-      cellOfFancy: null,
+      cellOfFancy: [{ name: "Cell", declared: false, args: [fancy] }],
       twice: null,
     });
   });

@@ -1,4 +1,5 @@
 import "mode"
+import "packed"
 
 struct Limits {
     min: uint32
@@ -21,6 +22,7 @@ struct (0x02) Running {
     limits: Limits
 }
 
+@overflow1023_policy("suppress")
 struct Lists {
     levels: array<Limits>
     pair: (int32, Limits)
@@ -32,6 +34,15 @@ struct Lists {
     prices: Cell<map<uint32, Limits>>
     history: Cell<Paused | Running>
     spans: Cell<array<Span>>
+    packed: Cell<Packed>
+}
+
+// Aliases with a layout of their own, which a cell of their target has not.
+struct Packed {
+    records: Cell<Records>
+    range: Cell<Range>
+    either: Cell<Range | bool>
+    rest: Cell<RemainingBitsAndRefs>
 }
 
 // In a cell of their own: a storage has room for four references.

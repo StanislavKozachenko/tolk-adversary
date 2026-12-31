@@ -190,7 +190,7 @@ const COMMENT_OR_STRING = /"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)/g;
 function findTypeModules(project: string, types: string[], storageModule: string | undefined): string[] {
   if (types.length === 0) return [];
   const declares = types.map(
-    (t) => new RegExp(`^\\s*${ANNOTATIONS}(?:struct|enum)\\s*(?:\\([^)]*\\)\\s*)?\`?${escapeRegExp(t)}\`?(?![A-Za-z0-9_$])`, "m"),
+    (t) => new RegExp(`^\\s*${ANNOTATIONS}(?:struct|enum|type)\\s*(?:\\([^)]*\\)\\s*)?\`?${escapeRegExp(t)}\`?(?![A-Za-z0-9_$])`, "m"),
   );
   const storageFile = storageModule === undefined ? undefined : sourceFile(project, storageModule);
   const found = new Set<string>();

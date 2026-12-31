@@ -1,7 +1,7 @@
 Config ok 0/5
 Counter ok 2/2
 DnsCollection ok 1/2
-DnsItem ok 0/7
+DnsItem ok 5/7
 Elector ok 8/9
 HighloadWalletV3 ok 0/2
 JettonMinter ok 7/9
