@@ -10,6 +10,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.11.0] - 2026-12-31
+
+### Added
+
+- write cells of aliases with their own serializer (#141)
+
+### Fixed
+
+- do not write structs with their own serializer from their fields (#143)
+
+---
+
 ## [0.10.0] - 2026-12-29
 
 ### Added
