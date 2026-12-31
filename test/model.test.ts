@@ -1041,6 +1041,30 @@ describe("resolver", () => {
       expect(src).toContain(signed ? "fun wrapRequest(request: cell, kp: KeyPair): cell {" : "fun wrapRequest(request: cell): cell {");
       expect(src.match(/val body = /g)).toHaveLength(src.match(/val body = wrapRequest\(/g)?.length ?? 0);
     });
+
+    // The compiler lays a struct with its own `packToBuilder` out by that, not by its fields.
+    it.each<[string, string, [string, number][]]>([
+      ["next to it", "Meta", [["meta", 10], ["request", 4]]],
+      ["in a cell next to it", "Meta", [["meta", 27], ["request", 4]]],
+      ["that it is in", "Envelope", [["queryId", 6], ["request", 4]]],
+    ])("goes through a TODO stub with a struct with its own serializer %s", (_, struct, fields) => {
+      const custom = generateFor(fields, (abi) => {
+        const decl = abi.declarations.find((d) => d["name"] === struct);
+        expect(decl).toBeDefined();
+        Object.assign(decl ?? {}, { custom_pack_unpack: { pack_to_builder: true, unpack_from_slice: true } });
+      });
+      expect(generate(...fields)).not.toContain("wrapRequest");
+      expect(custom).toContain("// TODO: build the body around a request: the other fields of Envelope");
+      expect(custom.match(/val body = /g)).toHaveLength(custom.match(/val body = wrapRequest\(/g)?.length ?? 0);
+    });
+
+    it("is not written from its fields when it has its own serializer", () => {
+      const custom = resolve([["signature", 3], ["request", 4]], (abi) =>
+        Object.assign(abi.declarations.find((d) => d["name"] === "Ping") ?? {}, { custom_pack_unpack: { pack_to_builder: true } }),
+      );
+      expect(custom.messages.find((m) => m.name === "Ping")?.body).toBeUndefined();
+      expect(resolve([["signature", 3], ["request", 4]]).messages.find((m) => m.name === "Ping")?.body).toBeDefined();
+    });
   });
 
   describe("the public key field of a signature-gated contract", () => {

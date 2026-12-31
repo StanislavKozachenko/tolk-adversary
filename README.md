@@ -214,7 +214,7 @@ future. The signature may be in a nested struct, as the only `bits512` there. Wh
 stands after the signature is signed along with the request. Around a request in
 a cell of its own, the fields after it are written as well, since the contract
 reads them before the request. With anything else there (a plain `cell`, whose
-content the ABI does not tell, or an alias with its own serializer), or the
+content the ABI does not tell, or an alias or a struct with its own serializer), or the
 signature after the request, the tests build their bodies through a `wrapRequest()` that is a `// TODO` stub and fails them
 until it is filled in. A replay header among these fields gets the seqno, expiry
 and subwallet tests too, sent with a message that has no fields of its own; when
